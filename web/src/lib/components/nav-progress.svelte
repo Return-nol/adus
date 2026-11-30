@@ -1,5 +1,20 @@
 <script lang="ts">
 	import { navigating } from '$app/state';
+	import { cubicOut } from 'svelte/easing';
+
+	// On finish, run from wherever the creep got to up to full width, then fade out.
+	// A navigation that ended before the bar appeared (still at scale 0) just goes.
+	function finish(node: HTMLElement) {
+		const from = new DOMMatrix(getComputedStyle(node).transform).a;
+		node.style.animation = 'none';
+		return {
+			duration: from > 0 ? 400 : 0,
+			css: (t: number) => {
+				const done = 1 - t;
+				return `transform: scaleX(${from + (1 - from) * cubicOut(Math.min(done * 2, 1))}); opacity: ${Math.min(t * 2, 1)}`;
+			}
+		};
+	}
 </script>
 
 {#if navigating.to}
@@ -7,12 +22,13 @@
 		class="bar fixed inset-x-0 top-0 z-50 h-0.5 bg-primary"
 		role="progressbar"
 		aria-label="Loading page"
+		out:finish
 	></div>
 {/if}
 
 <style>
 	/* Hidden for the first 150 ms so quick navigations don't flash it, then it creeps towards 90%
-	   (fast at first, slowing down) and disappears when the navigation finishes. */
+	   (fast at first, slowing down) until the navigation finishes. */
 	.bar {
 		transform-origin: left;
 		transform: scaleX(0);
