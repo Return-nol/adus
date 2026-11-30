@@ -9,13 +9,13 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Sidebar from '#lib/components/ui/sidebar/index.js';
 	import { Toaster } from '#lib/components/ui/sonner/index.js';
-	import { loadSession, session } from '#lib/session.svelte.js';
+	import { loadSession, PUBLIC_PATHS, session } from '#lib/session.svelte.js';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
 	// Pages shown without the sidebar.
-	const isPublic = $derived(['/login', '/setup'].includes(page.url.pathname));
+	const isPublic = $derived(PUBLIC_PATHS.includes(page.url.pathname));
 
 	onMount(loadSession);
 </script>

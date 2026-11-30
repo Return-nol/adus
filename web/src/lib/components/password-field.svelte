@@ -11,6 +11,8 @@
 		value = $bindable(''),
 		autocomplete,
 		placeholder,
+		name,
+		required = false,
 		error = ''
 	}: {
 		id: string;
@@ -18,6 +20,8 @@
 		value?: string;
 		autocomplete: 'current-password' | 'new-password';
 		placeholder?: string;
+		name?: string;
+		required?: boolean;
 		error?: string;
 	} = $props();
 
@@ -30,8 +34,10 @@
 		<InputGroup.Input
 			{id}
 			type={visible ? 'text' : 'password'}
+			{name}
 			{autocomplete}
 			{placeholder}
+			{required}
 			aria-invalid={error ? true : undefined}
 			aria-describedby={error ? `${id}-error` : undefined}
 			bind:value

@@ -2,10 +2,9 @@
 	import { toast } from 'svelte-sonner';
 	import { api, ApiError } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import { cn } from '#lib/utils.js';
-	import RiCheckLine from 'remixicon-svelte/icons/check-line';
 	import FormCard from './form-card.svelte';
-	import PasswordField from './password-field.svelte';
+	import PasswordChecks from '#lib/components/password-checks.svelte';
+	import PasswordField from '#lib/components/password-field.svelte';
 
 	const MIN_LENGTH = 8;
 
@@ -67,24 +66,7 @@
 			bind:value={confirm}
 		/>
 	</div>
-	<ul class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs" aria-label="Requirements">
-		{#each checks as c (c.label)}
-			<li
-				class={cn(
-					'inline-flex items-center gap-1.5 transition-colors',
-					c.met ? 'text-success' : 'text-muted-foreground'
-				)}
-			>
-				{#if c.met}
-					<RiCheckLine class="size-3.5" aria-hidden="true" />
-				{:else}
-					<span class="mx-1 size-1.5 rounded-full bg-current" aria-hidden="true"></span>
-				{/if}
-				{c.label}
-				<span class="sr-only">{c.met ? '(met)' : '(not met)'}</span>
-			</li>
-		{/each}
-	</ul>
+	<PasswordChecks {checks} />
 	{#if formError}<p role="alert" class="text-xs text-destructive">{formError}</p>{/if}
 
 	{#snippet footer()}
