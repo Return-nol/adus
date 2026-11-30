@@ -36,14 +36,15 @@ crates/db       sqlx Postgres: connect(), embedded migrations/, queries (users, 
 crates/git      GitProvider, GitProviderFactory, CloneSpec, diff utilities, GitHub & Azure clients
 crates/llm      LlmClient, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter (ChatService)
 crates/queue    Redis Streams job queue, delivery dedup, per-PR lock, worker heartbeats
-crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, engine
+crates/plugins  admin-toggled optional plugins (codegraph): catalog, per-process install registry, verified downloader, CLI runner, CodeIndexBackend (no workspace deps)
+crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
 crates/server   axum: router(), state.rs, error.rs, auth.rs, spa.rs, webhooks.rs, doctor.rs, api/*
 crates/adus     binary (serve, gen-secret, check-config, doctor, healthcheck), worker loop & scheduler
-migrations/     sqlx migrations (0001..0010), embedded by crates/db
+migrations/     sqlx migrations (0001..0011), embedded by crates/db
 web/            SvelteKit SPA (adapter-static) + shadcn-svelte; web/build is embedded into the binary
 ```
 
-Dependencies must stay acyclic: `core` < `db`/`git`/`queue`; `llm` uses `core` + `db`; `review` uses `core` + `db` + `git` + `llm` + `queue`; `server` and `adus` use everything.
+Dependencies must stay acyclic: `core` < `db`/`git`/`queue`; `plugins` uses no workspace crate; `llm` uses `core` + `db`; `review` uses `core` + `db` + `git` + `llm` + `plugins` + `queue`; `server` and `adus` use everything (`plugins` included).
 
 ## Commands
 

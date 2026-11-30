@@ -1,7 +1,22 @@
 # Plugins: codegraph code search for review agents — Design
 
-Status: approved (2026-11-30)
+Status: implemented (2026-11-30)
 Date: 2026-11-30
+
+## Deviations from this design (as built)
+
+The code follows this design except for the points below. Where a section of this spec differs, the code and [SPEC.md §8.7](../../SPEC.md) are right; §5.4, §5.5 and Appendix A.6 were corrected to match.
+
+- `find_callers` lists the call-site lines codegraph reports (`lines`, A.4) instead of scanning each caller's line range, because codegraph gives no caller end line. It shows at most 20 callers (codegraph's default `--limit`, not 30) and says so when the list may have been cut.
+- A caller is dropped only when every one of its `calls` edges is an `interface-impl` link (trait declaration to implementation, A.4); other synthesized edges (callbacks, events, function pointers) stay.
+- Index success needs `init -y` followed by `status --json` reporting `index.state == "complete"`, because `init` exits 0 on an empty tree. The child environment carries every A.6 variable (never `CODEGRAPH_NO_WATCH`), and the scratch `HOME` sits outside the clone.
+- The installer resolves `bin/codegraph` under the archive's single top-level directory (no per-architecture hard-coded directory name) and fails when there is not exactly one top-level directory or the launcher is missing. linux-arm64 is pinned but its layout is assumed, not inspected.
+- Installs are routed by plugin id to a per-plugin function (`codegraph::provision`) instead of living in the registry, and the `ADUS_CODEGRAPH_BIN` version check is the pure helper `check_version`, tested without a fake process.
+- The `adus doctor` CLI has no codegraph check (it has no live registry and never installs); only `/api/v1/admin/doctor` reports it, and only when the plugin is switched on.
+- `GET /api/v1/plugins` returns `version` only when the plugin is `ready`.
+- An index failure or timeout is logged at debug level only; there is no review-log line (§5.4 said "debug + review log").
+- A Windows `.cmd` override that times out may leave a `node` grandchild running; Windows is dev-only through `ADUS_CODEGRAPH_BIN`.
+- Not yet verified when this spec was marked implemented: the Linux/Docker gate (Linux test run, image build with `libstdc++6`, installing codegraph in the image, the non-dumpable check, linux-arm64).
 
 ## 1. Intent
 
@@ -15,7 +30,7 @@ Review agents explore code outside the diff with four text tools (`read_file`, `
 
 **Goals**
 - An admin can turn codegraph on or off from the web settings page and see its install status (not installed / installing / ready / failed with a reason).
-- When on and ready, every review with a clone indexes it in the background and agents get `find_symbol` and `find_references`.
+- When on and ready, every review with a clone indexes it in the background and agents get `find_symbol` and `find_callers`.
 - When off, not installed, or failing, reviews behave exactly as today.
 - Works offline when an operator supplies the binary themselves.
 
@@ -85,21 +100,21 @@ Also rejected earlier: a generic **MCP client** (arbitrary admin-configured proc
 - The process runs with a cleared environment like `GitCliCloner` (PATH and platform basics only), `CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`, `HOME` (and equivalents) pointed at a per-review scratch dir, file watcher/auto-sync off, `kill_on_drop`, and an index time cap (**`CODEGRAPH_INDEX_TIMEOUT`**, proposed 5 min).
 - **Threat model (decided by the product owner):** the pinned, hash-verified codegraph is a *trusted binary*, like `git`, which already parses untrusted repositories as the same user. The design prevents accidental leaks; it does not sandbox codegraph against a repository crafted to exploit its parsers (no separate user, network namespace, or seccomp). One cheap hardening step: on Linux, `adus serve` marks its own process non-dumpable at startup (`PR_SET_DUMPABLE = 0`), so same-uid children (codegraph, git) cannot read its `/proc/<pid>/environ` or memory, which hold `ADUS_SECRET_KEY` and the database URL. Prefer a safe wrapper crate (e.g. `rustix`) over a raw `unsafe` `libc` call; no-op on other platforms.
 - The index lives with the workspace and is deleted with it (RAII). If codegraph writes `.codegraph/` inside the clone, that directory is treated like `.git`: hidden from `read_file`, `grep`, `list_dir`, `find_files` and from `RepoWorkspace::resolve`. Indexing happens after the `MAX_WORKSPACE_BYTES` check and does not count toward it.
-- Index failure or timeout is logged (debug + review log), never fails the review; the new tools then answer "index unavailable, use grep".
+- Index failure or timeout is logged at debug level only (no review-log line), never fails the review; the new tools then answer "index unavailable, use grep".
 
 ### 5.5 Agent tools
 
 Two new read-only tools, added to the same `ToolCall` closed enum and `read_only_defs()` list, offered wherever the four existing read-only tools are offered (Finder, Verifier, rules evidence), **only when codegraph is enabled and ready** for that review:
 
 - **`find_symbol`** — input: symbol name (optional kind / path filter). Output: matching definitions with path, line range, kind, signature, and a capped source excerpt. codegraph's `query` is fuzzy and may rank other symbols above an exact match (seen with v1.4.1: two `toolbox()` functions above the `Toolbox` struct), so Adus lists exact-name matches first, then other matches.
-- **`find_callers`** (my call; renamed from `find_references`) — input: function/method name (optional path to disambiguate). codegraph's `callers` returns only the calling functions (name, kind, path, start line) and covers calls, not type uses or imports. Adus scans each caller's line range in the clone for the name (word-boundary match) and lists the call-site lines it finds under each caller, falling back to the caller's start line when none match. The tool description says plainly that it covers direct calls the index resolved, so dynamic dispatch may be missed and `grep` remains the fallback.
+- **`find_callers`** (my call; renamed from `find_references`) — input: function/method name (optional path to disambiguate). codegraph's `callers` returns only the calling functions (name, kind, path, start line) and covers calls, not type uses or imports. Adus lists under each caller the call-site lines codegraph reports for it (the `lines` field, A.4; at most 5 per caller), and does no range scan because codegraph gives no caller end line. It shows at most 20 callers (codegraph's default limit) and says so when a full list may have been cut. A caller whose only `calls` edges are `interface-impl` links (a trait declaration linked to its impl) is dropped (A.4). The tool description says plainly that it covers direct calls the index resolved, so dynamic dispatch may be missed and `grep` remains the fallback.
 
 Rules for both:
 - If indexing is still running, the call waits up to a short cap (proposed 30 s) for it, then returns "index not ready, use grep" (not an error that ends the loop).
 - Every path in the output is re-validated through `RepoWorkspace::resolve`; results pointing at secret files, `.git`, or `.codegraph` are dropped.
 - Output goes through `redact_secrets` before caching (`run_cached`), uses the shared `ToolCache`, and has size caps in line with existing tools (≤ 8,000 chars; entry caps documented in the tool description, with a `[... truncated: ...]` tail).
 - A `CoverageLedger` credit is **not** given for `find_symbol` excerpts (only `read_file` credits coverage), unless the builder finds it trivially consistent with §8.4.
-- Finder/Verifier prompts get one line of guidance: prefer `find_symbol` / `find_references` for definitions and call sites; use `grep` for strings, config keys, SQL and text.
+- Finder/Verifier prompts get one line of guidance: prefer `find_symbol` / `find_callers` for definitions and call sites; use `grep` for strings, config keys, SQL and text.
 
 ### 5.6 API
 
@@ -267,7 +282,7 @@ CODEGRAPH_ASCII=1            # deterministic "[i]"/"[ERR]" prefixes on every OS
 NO_COLOR=1
 ```
 
-The fixtures were produced with this set, except `CODEGRAPH_DIR` (the default `.codegraph` applied), on a cleared environment. A second run with the full set, `CODEGRAPH_DIR` included, wrote the index to `<root>/.codegraph`, reported `index.state: "complete"`, installed no hooks, and returned `callers` output byte-identical to `callers.json` (observed; callers rows carry no timestamps). The JSON fixtures contain **only root-relative `/` paths**. Absolute paths appear only in `status --json` (`projectPath`/`indexPath`, native separators) and in `init` progress text, none of which is a fixture. Fields that change between runs: `updatedAt` in `query` output (and `lastIndexed` in `status`). Node `id`s were the same across runs. Three fixtures go beyond the brief's list: `callers_not_found.txt` (the non-JSON stdout of an unknown `callers` symbol, which the parser must handle), `callers_trait.json` (the trait-declaration false caller, A.4) and `status_complete.json` (`status --json` for the index-health check, with placeholder paths).
+The fixtures were produced with this set, except `CODEGRAPH_DIR` (the default `.codegraph` applied), on a cleared environment. A second run with the full set, `CODEGRAPH_DIR` included, wrote the index to `<root>/.codegraph`, reported `index.state: "complete"`, installed no hooks, and returned `callers` output byte-identical to `callers.json` (observed; callers rows carry no timestamps). The JSON fixtures contain root-relative `/` paths, except `status_complete.json`, whose `projectPath`/`indexPath` hold the placeholder absolute paths `C:\ROOT\sample-repo` and `C:\ROOT\sample-repo\.codegraph` (real `status --json` output has absolute native paths). The `init` progress text, which is not a fixture, also names the absolute root. Fields that change between runs: `updatedAt` in `query` output (and `lastIndexed` in `status`). Node `id`s were the same across runs. Three fixtures go beyond the brief's list: `callers_not_found.txt` (the non-JSON stdout of an unknown `callers` symbol, which the parser must handle), `callers_trait.json` (the trait-declaration false caller, A.4) and `status_complete.json` (`status --json` for the index-health check, with placeholder paths).
 
 ### A.7 Gate (plan Task 1 Step 4)
 

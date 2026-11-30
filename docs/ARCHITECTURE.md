@@ -25,12 +25,20 @@ flowchart LR
         Engine["Review & Learning Engine (crates/review)"]
         Clones["Ephemeral Clones (temp/adus-clones/adus-uuid)"]
         LlmRouter["LlmRouter (LRU multi-key, cooldowns, effort)"]
+        Plugins["PluginRegistry (codegraph install status per process, crates/plugins)"]
+        Index["Per-review code index (background codegraph in the clone)"]
     end
 
     subgraph Storage["State & Queue"]
         PG["PostgreSQL 18 (users, repos, rules, memories, reviews, review_threads, llm_usage)"]
         RD["Redis 8 (Streams adus:jobs, delayed ZSET, PR locks, dedup, cache)"]
     end
+
+    subgraph DataDir["Data volume"]
+        Data["ADUS_DATA_DIR/plugins/codegraph/version (verified install)"]
+    end
+
+    CgRelease["codegraph GitHub release (pinned version + SHA-256)"]
 
     subgraph LLMs["AI Providers"]
         OAI["OpenAI / OpenAI-Compatible / OpenRouter"]
@@ -58,6 +66,12 @@ flowchart LR
     LlmRouter -->|"Key selection + usage logging"| PG
     LlmRouter -->|"Model list cache (HMAC key)"| RD
     LlmRouter --> LLMs
+    API -->|"PUT /plugins/id: reconcile"| Plugins
+    Plugins -->|"HTTPS download, hash check, atomic rename"| CgRelease
+    Plugins --> Data
+    Engine -->|"codegraph_for_review"| Plugins
+    Engine -->|"CodeIndex::start after the clone"| Index
+    Index -->|"cleared-env codegraph child"| Clones
 ```
 
 ---
@@ -68,13 +82,14 @@ Dependencies across the Rust workspace are strictly acyclic:
 
 ```text
 crates/core     Config, AES-256-GCM Cipher, default ignore globs, shared domain types (ReviewMode, Job, normalize_path)
-crates/db       sqlx Postgres pool + embedded migrations (0001..0010); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs
+crates/db       sqlx Postgres pool + embedded migrations (0001..0011); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs, plugins
 crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utilities (commentable_lines, commentable_hunks, unified_patch), GitHub & Azure clients
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
-crates/review   Review & learning engine: workspace, tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, engine
+crates/plugins  Optional admin-toggled plugins (codegraph): PluginId catalog, PluginStatus, PluginRegistry, pinned release + verified installer, codegraph CLI runner, CodeIndexBackend (no dependency on other workspace crates)
+crates/review   Review & learning engine: workspace, tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
 crates/server   Axum router, AppState, ApiError/ApiJson/ApiPath/ApiQuery, cookie auth & RBAC, webhooks, doctor, embedded SPA
-crates/adus     CLI binary (serve, gen-secret, check-config, doctor, healthcheck, rereview), worker loop & scheduler
+crates/adus     CLI binary (serve, gen-secret, check-config, doctor, healthcheck, rereview), worker loop & scheduler, plugin startup reconcile, non-dumpable process
 web/            SvelteKit static SPA + shadcn-svelte (built to web/build and embedded into crates/server)
 ```
 
@@ -84,6 +99,7 @@ flowchart BT
     db["adus-db"]
     git["adus-git"]
     queue["adus-queue"]
+    plugins["adus-plugins (no workspace deps)"]
     llm["adus-llm"]
     review["adus-review"]
     server["adus-server"]
@@ -98,17 +114,20 @@ flowchart BT
     review --> db
     review --> git
     review --> llm
+    review --> plugins
     review --> queue
     server --> core
     server --> db
     server --> git
     server --> llm
+    server --> plugins
     server --> queue
     server --> review
     adus --> core
     adus --> db
     adus --> git
     adus --> llm
+    adus --> plugins
     adus --> queue
     adus --> review
     adus --> server
@@ -127,7 +146,7 @@ Dynamic dispatch (`dyn Trait`) is restricted to 6 explicit test/runtime seams:
 | `JobRunner` | `adus` | `Engine` | Executes `ReviewPr`, `PrComment`, `ThreadReply`, and `LearnPr` jobs |
 | `RepoCloner` | `adus-review` | `GitCliCloner` | Ephemeral shallow PR checkout (`git >= 2.31`) |
 
-All internal review dispatch (specialists, tools, parsers) uses closed enums and static dispatch.
+All internal review dispatch (specialists, tools, parsers) uses closed enums and static dispatch. The plugins crate adds no seam: `CodeIndexBackend` is a closed enum (`Codegraph` for production, `Canned` for tests) and the registry's installer is an enum too (`Real`, `Disabled`, and a `Fake` variant); the test variants exist only behind the `adus-plugins` feature `test-support`, enabled in other crates' `[dev-dependencies]`.
 
 ---
 
@@ -154,6 +173,8 @@ REVIEW_TIMEOUT (20 min, Generalist & Small PR)
   < JOB_TIMEOUT (33 min, worker tokio::spawn backstop)
   < LOCK_TTL (35 min) == RECLAIM_IDLE (35 min) == reviews::STALE_AFTER (35 min)
 ```
+
+The per-review code index sits **inside** this chain, not in it: `CODEGRAPH_INDEX_TIMEOUT` (5 min) bounds a background task that starts right after the clone, and `engine.rs` asserts at compile time that it is `< REVIEW_TIMEOUT`. A tool call that needs the index waits at most `INDEX_WAIT` (30 s) for it, then answers "not ready, use grep". Neither adds to any budget above.
 
 Within each review run (`start = Instant::now()` in `Engine::run`), stage deadlines are fractions of the active mode's budget:
 
@@ -206,6 +227,7 @@ Before spawning any LLM agents, `Engine::review_pr` executes deterministic gatin
    - Unless Small PR, `GitCliCloner::clone_pr` clones `refs/pull/{n}/head` (GitHub) or `head_sha` (Azure) into `<temp>/adus-clones/adus-{uuid}/` with `CLONE_TIMEOUT = 60 s`, stripped env, PAT via `GIT_CONFIG_*`, hooks/symlinks/LFS/submodules disabled, `500 MB` cap, bounded by `deadlines.finder`.
    - Clone auth failure -> marks connection `invalid` and returns `Fatal`. Any other clone error/timeout falls back to diff-only (`"Codebase context unavailable — reviewed diff only"`).
    - If clone succeeds, loads `<repository_instructions>` (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/*.mdc`, secret-redacted, 8,000-char cap) and creates one shared `Toolbox` (`ToolCache` + `RepoWorkspace`).
+   - `Engine::toolbox_for` then attaches the code index when the codegraph plugin is switched on (`plugins` table) **and** `Ready` in this process: `PluginRegistry::codegraph_for_review` returns the backend and `CodeIndex::start` begins a background index of the clone concurrently with the Finder. If the plugin is on but not installed yet, the same call starts the install in the background and this review runs without the index (a `Failed` install is never retried by a review). A failed or timed-out index is logged at debug level and the tools answer "index unavailable, use grep"; the review is never failed or delayed by it. With an index the read-only tool set grows from four to six (`find_symbol`, `find_callers`).
    - Clusters targets by parent directory into `DiffBatch`es (`MAX_BATCH_CHARS = 40,000`) and creates the shared cache-weighted `TokenBudget`.
 
 ---
@@ -273,7 +295,7 @@ flowchart TD
     SubmitValid -- "No (or gate refused)" --> Widen{"widen_short_reads? (Verifier)"}
     Widen -- Yes --> WidenOp["Expand read_file span < 20 lines to start-20..end+10"]
     Widen -- No --> ExecTools
-    WidenOp --> ExecTools["run_tool_calls (buffered up to 4 concurrent): Toolbox executes read_file / grep / list_dir / find_files with ToolCache + redact_secrets"]
+    WidenOp --> ExecTools["run_tool_calls (buffered up to 4 concurrent): Toolbox executes read_file / grep / list_dir / find_files (+ find_symbol / find_callers with a code index) with ToolCache + redact_secrets"]
     ExecTools --> RecordReads["record_reads: update CoverageLedger (from result header range), opened_files, capture_reads; record last 20 non-submit calls"]
     RecordReads --> AppendToolMsg["Push Message::Tool { results } & update WrapUp slowest step"] --> LoopCheck
 ```
@@ -289,7 +311,8 @@ flowchart TD
 3. **Anchor Validation Bounce:** On a `submit_findings` call while steps remain (`can_retry = true`), `SubmitFindings` checks once (`anchor_retried`) that every finding's file is in the batch and `line` is a commentable `+` line, bouncing with valid file names or the 5 nearest `+` lines on mismatch.
 4. **Sandboxed `Toolbox` & `ToolCache` (`tools.rs`, `workspace.rs`):**
    - `read_file` (max 200 lines / 8,000 chars, rejects binary & > 2 MB), `grep` (40 groups / 8,000 chars, 10 s / 64 KB-per-line budget), `list_dir` (150 entries / 4,000 chars), `find_files` (150 paths / 4,000 chars).
-   - Every path is validated via `RepoWorkspace::resolve` -> `RepoPath` (blocks `..`, `.git`, symlink escapes, and secret files like `.env`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`).
+   - `find_symbol` and `find_callers` join these only when the `Toolbox` holds a code index (`read_only_tool_defs` returns six defs); they share the `ToolCache`, are re-validated path by path and redacted like the others, and earn no `CoverageLedger` credit (SPEC §8.7).
+   - Every path is validated via `RepoWorkspace::resolve` -> `RepoPath` (blocks `..`, `.git`, `.codegraph`, symlink escapes, and secret files like `.env`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`).
    - All successful tool outputs pass through `redact_secrets` before entering the shared per-review `ToolCache` (time-cut searches are never cached).
 
 ---
@@ -306,7 +329,8 @@ flowchart TD
     SmallCheck -- No --> Clone["GitCliCloner (60s cap, bounded by 55% Finder deadline)"]
     Clone -- "Auth error" --> FatalAuth["Mark Connection invalid -> Fatal"]
     Clone -- "Non-auth error / timeout" --> DiffSetup
-    Clone -- Ok --> RepoReady["Load repository_instructions + create Toolbox & ToolCache"]
+    Clone -- Ok --> RepoReady["Load repository_instructions + create Toolbox & ToolCache (+ code index when codegraph is on and Ready)"]
+    RepoReady -.-> CodeIdx["Background codegraph index of the clone (5m cap, never fails the review): find_symbol / find_callers wait <= 30s, then fall back to grep"]
 
     DiffSetup --> Batching["Cluster files by dir into ~40K-char DiffBatches (max 2 concurrent)"]
     RepoReady --> Batching
@@ -394,7 +418,7 @@ In `ReviewMode::Specialists` (configured globally, per-repo, or via `@adudu revi
 ```mermaid
 flowchart TD
     Entry["PR Target Filtering & Mode = Specialists (unless forced to Generalist by Small PR)"] --> Clone["GitCliCloner (60s cap, bounded by 55% Finder deadline = 16.5m)"]
-    Clone -- "Ok" --> Setup["Load repository_instructions + Toolbox/ToolCache + ~40K-char DiffBatches"]
+    Clone -- "Ok" --> Setup["Load repository_instructions + Toolbox/ToolCache (+ background code index when codegraph is on and Ready) + ~40K-char DiffBatches"]
     Clone -- "Non-auth failure/timeout" --> SetupDiff["Diff-only fallback (toolbox = None)"]
 
     Setup --> Join["tokio::join! Specialists Finder+Verifier Track AND Sharded Rules Track"]
@@ -486,3 +510,31 @@ flowchart TD
 - **`@adudu` Commands (`crates/review/src/command.rs`):** `Job::PrComment` verifies the commenter is a non-disabled Adus user (by email on Azure, `github_login` or public email on GitHub; ignoring Adus's own comments, whose trimmed body starts with `<!-- adudu -->`), parses `@adudu review [generalist|deep|specialists]` (enqueues `Job::ReviewPr` with `Trigger::Command`) or `@adudu remember: <text>` (stores an `active` repo memory and replies), or replies with command help.
 - **Thread conversations (`crates/review/src/threads.rs`):** After a review posts, the engine records one `review_threads` row per posted finding. A human reply in such a thread enqueues `Job::ThreadReply`: one traced single-turn call (`"thread_reply"`, `fast_model` @ `Low`) judges the reply against the finding and code, answers in the thread and updates its outcome and provider status. On `Updated`/`Command` reviews, `validate_open_threads` (`"thread_validate"`, `fast_model` @ `Low`, capped at `VALIDATE_TIMEOUT = 120 s`, not counted against the review budget) checks open threads whose files changed and resolves the fixed ones; the summary reports "N earlier finding(s) confirmed fixed".
 - **Closed-PR Learning (`crates/review/src/learn.rs`):** When a PR closes/merges/abandons, webhooks enqueue `Job::LearnPr`. If `repo.enabled`, `learning_mode != off`, and `pr_learning_runs` has no entry for `(repo_id, pr_number, head_sha)`, `Engine::learn_pr` runs one curator `chat_single_turn` (`"learn"`, `primary_model` @ `settings.curator_effort`, `16,384` tokens) over `review_threads` outcomes and human discussion threads, alongside `<known_memories>` and `<rejected_memories>`. It yields up to `settings.max_learned_per_pr` `convention`, `exception` and `fix_pattern` repo memories (`source = pr_learning`), which may supersede similar existing ones; `learning_mode` decides whether they start `active` or `pending` (SPEC §8.5).
+
+---
+
+## 11. Optional Plugins & the Code Index (`crates/plugins`)
+
+codegraph is the first entry of a **fixed, built-in plugin catalog** (`PluginId`; users cannot add plugins). The admin's switch is the `plugins` table; install status is **in-memory state of each `adus serve` process**, because the files live on that host's disk. Full contracts (limits, environment, tool output) are in [SPEC.md §8.7](./SPEC.md).
+
+```mermaid
+flowchart TD
+    Put["PUT /api/v1/plugins/codegraph {enabled: true}"] --> Rec["PluginRegistry::reconcile (single-flight)"]
+    Boot["adus serve startup, switch on"] --> Rec
+    Rev["Review start, switch on, not Ready (NotInstalled only; never retries Failed)"] --> Rec
+    Rec --> Ovr{"ADUS_CODEGRAPH_BIN set?"}
+    Ovr -- Yes --> Probe["codegraph version == pinned version? (no download, no hash)"]
+    Ovr -- No --> Have{"Version dir with completion marker and a passing probe?"}
+    Have -- Yes --> Ready
+    Have -- No --> Dl["Pinned asset (linux x64 / arm64): HTTPS, up to 150 MiB, 5 min -> SHA-256 == pinned -> safe extract into .staging-uuid -> smoke test -> marker -> atomic rename to the version dir"]
+    Probe -- Ok --> Ready["Ready { version }"]
+    Probe -- Err --> Failed["Failed { reason }"]
+    Dl -- Ok --> Ready
+    Dl -- Err --> Failed
+    Ready --> Use["Review with a clone: Engine::toolbox_for -> CodeIndex::start (background init + status check)"]
+    Use --> Tools["find_symbol / find_callers on the shared Toolbox"]
+```
+
+- **Process boundary.** codegraph runs as a plain child process per call (`env_clear`, scratch `HOME` outside the clone, telemetry/daemon/watch hooks off, own process group on Unix, killed on drop), never as a daemon. It is a trusted, hash-verified binary like `git`; `adus serve` marks itself non-dumpable (`PR_SET_DUMPABLE = 0`) on Linux so these same-uid children cannot read its environment.
+- **Failure isolation.** Neither a missing, failed, slow nor crashing index can fail or delay a review: it only adds two tools. `Failed` installs surface in the Plugins page and as a `warn` doctor check (`integrations`), never as `fail`.
+- **Per-process reconcile.** There is no messaging between processes; each reconciles at startup, on a `PUT` it handles and when one of its reviews finds the plugin on but not `Ready`.
