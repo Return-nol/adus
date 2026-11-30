@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import { session } from '#lib/session.svelte.js';
 	import CopyCode from '#lib/components/copy-code.svelte';
 	import * as Page from '#lib/components/page/index.js';
@@ -144,10 +144,6 @@
 	const scopedPending = $derived(pending.filter(inScope));
 	const scopedRejected = $derived(rejected.filter(inScope));
 
-	function fail(e: unknown) {
-		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
-	}
-
 	function repoName(id: string | null): string | null {
 		return id ? (repos.find((r) => r.id === id)?.display_name ?? 'Unknown repository') : null;
 	}
@@ -172,7 +168,7 @@
 		} catch (e) {
 			if (mine !== scopeSeq) return;
 			scopeError = true;
-			fail(e);
+			toastError(e);
 		}
 		scopeLoaded = true;
 		ready = true;
@@ -191,7 +187,7 @@
 			learnedError = false;
 		} catch (e) {
 			learnedError = true;
-			fail(e);
+			toastError(e);
 		}
 		learnedLoaded = true;
 	}
@@ -224,7 +220,7 @@
 	onMount(() => {
 		loadScope();
 		loadLearned();
-		api<Repo[]>('GET', '/repositories').then((r) => (repos = r), fail);
+		api<Repo[]>('GET', '/repositories').then((r) => (repos = r), toastError);
 	});
 
 	/** Runs `fn` with `id` marked busy, then reloads (which also snaps a failed switch back). */
@@ -234,7 +230,7 @@
 		try {
 			await fn();
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		}
 		await reloadAll();
 		busy.delete(id);

@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { session, type User } from '#lib/session.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
 	import ResetPasswordDialog from '#lib/components/reset-password-dialog.svelte';
@@ -51,7 +50,7 @@
 			users = await api<User[]>('GET', '/users');
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 403) forbidden = true;
-			else toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			else toastError(e);
 		}
 		loaded = true;
 	}
@@ -74,7 +73,7 @@
 			await load();
 		} catch (e) {
 			// e.g. 409 last_admin; the switch snaps back because it reads `user.disabled`.
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		}
 	}
 </script>

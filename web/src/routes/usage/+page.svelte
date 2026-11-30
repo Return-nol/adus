@@ -1,10 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
 	import { BarChart } from 'layerchart';
 	import { DateFormatter } from '@internationalized/date';
 	import type { DateRange } from 'bits-ui';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import * as Page from '#lib/components/page/index.js';
 	import RepoName from '#lib/components/repo-name.svelte';
 	import { compact, count } from '#lib/components/reviews/review.js';
@@ -104,10 +103,6 @@
 		{ label: 'Calls', value: r.calls }
 	];
 
-	function fail(e: unknown) {
-		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
-	}
-
 	// A slower older response never overwrites a newer one.
 	let dailySeq = 0;
 	async function loadDaily() {
@@ -122,7 +117,7 @@
 		} catch (e) {
 			if (mine !== dailySeq) return;
 			loadError = !loaded;
-			fail(e);
+			toastError(e);
 		}
 		dailyBusy = false;
 		loaded = true;
@@ -138,7 +133,7 @@
 			if (mine !== rowsSeq) return;
 			rows = r;
 		} catch (e) {
-			if (mine === rowsSeq) fail(e);
+			if (mine === rowsSeq) toastError(e);
 		}
 		if (mine === rowsSeq) rowsBusy = false;
 	}

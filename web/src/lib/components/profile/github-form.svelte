@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { session, type User } from '#lib/session.svelte.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as InputGroup from '#lib/components/ui/input-group/index.js';
@@ -50,7 +50,7 @@
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'github_login_taken')
 				error = 'Another user has already linked this GitHub login.';
-			else toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			else toastError(e);
 		} finally {
 			busy = false;
 		}

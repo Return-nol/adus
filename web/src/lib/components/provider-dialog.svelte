@@ -31,7 +31,7 @@
 	import { toast } from 'svelte-sonner';
 	import RiArrowDownSLine from 'remixicon-svelte/icons/arrow-down-s-line';
 	import RiLoader3Line from 'remixicon-svelte/icons/loader-3-line';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -127,7 +127,7 @@
 			toast.success(`Connected — ${models.length} model${models.length === 1 ? '' : 's'} loaded`);
 		} catch (e) {
 			resetConnection();
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			testing = false;
 		}
@@ -192,7 +192,7 @@
 			toast.success(provider ? 'Provider updated' : 'Provider added');
 			onsaved();
 		} catch (e) {
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			busy = false;
 		}

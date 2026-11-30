@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import * as Page from '#lib/components/page/index.js';
 	import RepoName from '#lib/components/repo-name.svelte';
 	import {
@@ -67,10 +66,6 @@
 	);
 	const active = $derived(items.some((r) => r.status === 'queued' || r.status === 'running'));
 
-	function fail(e: unknown) {
-		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
-	}
-
 	// Only the newest request may write results, so a slow response for a previous filter is dropped.
 	// A failed background refresh keeps the current rows and toasts once until a refresh succeeds;
 	// only a foreground failure swaps the list for the error card.
@@ -100,10 +95,10 @@
 			if (mine !== seq) return;
 			if (!background) {
 				loadError = true;
-				fail(e);
+				toastError(e);
 			} else if (!refreshFailing) {
 				refreshFailing = true;
-				fail(e);
+				toastError(e);
 			}
 		}
 		loaded = true;
@@ -148,7 +143,7 @@
 
 	onMount(() => {
 		load();
-		api<Repo[]>('GET', '/repositories').then((r) => (repos = r), fail);
+		api<Repo[]>('GET', '/repositories').then((r) => (repos = r), toastError);
 	});
 
 	// Poll only while something is still queued or running; the cleanup also runs on page destroy.

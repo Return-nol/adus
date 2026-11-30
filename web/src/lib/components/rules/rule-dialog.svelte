@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import SegmentedControl from '#lib/components/segmented-control.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -72,7 +72,7 @@
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'invalid_glob') form.globError = e.message;
 			else if (e instanceof ApiError && e.code === 'validation_error') form.formError = e.message;
-			else toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			else toastError(e);
 		} finally {
 			busy = false;
 		}

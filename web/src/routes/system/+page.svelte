@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
-	import { ApiError } from '#lib/api.js';
+	import { toastError } from '#lib/api.js';
 	import { loadHealth } from '#lib/health.svelte.js';
 	import { session } from '#lib/session.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
@@ -72,7 +71,7 @@
 			loadError = false;
 		} catch (e) {
 			loadError = report === null;
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			busy = false;
 		}

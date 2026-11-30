@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import { session } from '#lib/session.svelte.js';
 	import AiKeyDialog from '#lib/components/ai-key-dialog.svelte';
 	import ProviderCard, {
@@ -49,10 +49,6 @@
 	// The server enforces admin too; this only hides/disables controls for role `user`.
 	const isAdmin = $derived(session.user?.role === 'admin');
 
-	function fail(e: unknown) {
-		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
-	}
-
 	async function load() {
 		try {
 			[providers, settings] = await Promise.all([
@@ -60,7 +56,7 @@
 				api<Settings>('GET', '/settings')
 			]);
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		}
 		loaded = true;
 	}
@@ -74,7 +70,7 @@
 		try {
 			await fn();
 		} catch (e) {
-			fail(e); // e.g. 409 provider_in_use
+			toastError(e); // e.g. 409 provider_in_use
 		}
 		await load();
 		busy.delete(id);
@@ -94,7 +90,7 @@
 			if (r.ok) toast.success(`Key ${k.label} works`);
 			else toast.error(`Key ${k.label} failed`, { description: r.error });
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		} finally {
 			busy.delete(k.id);
 			testing.delete(k.id);

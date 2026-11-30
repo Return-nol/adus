@@ -1,4 +1,6 @@
-import { goto } from '$app/navigation';
+import { error, redirect } from '@sveltejs/kit';
+import { toast } from 'svelte-sonner';
+import { goto, invalidate } from '$app/navigation';
 
 export class ApiError extends Error {
 	status: number;
@@ -42,3 +44,25 @@ export async function api<T>(
 	if (res.status === 204) return undefined as T;
 	return (await res.json()) as T;
 }
+
+/** The `depends` key every page `load` registers, so `reload()` reruns the current page's data. */
+export const PAGE_DATA = 'app:page';
+
+/** Message for a failed call: the API's own text, or a generic one when the server was unreachable. */
+export const errorMessage = (e: unknown) =>
+	e instanceof ApiError ? e.message : 'Could not reach the server';
+
+export const toastError = (e: unknown) => toast.error(errorMessage(e));
+
+/** For `load`: a 401 goes to /login, anything else is shown by the nearest `+error.svelte`. */
+export function loadFailed(e: unknown): never {
+	if (e instanceof ApiError && e.status === 401) redirect(307, '/login');
+	error(e instanceof ApiError ? e.status : 503, errorMessage(e));
+}
+
+/** `GET /api/v1{path}` for `load` functions (see `loadFailed`). */
+export const get = <T>(path: string) =>
+	api<T>('GET', path, undefined, { redirectOn401: false }).catch(loadFailed);
+
+/** Reruns the current page's `load` after a mutation. */
+export const reload = () => invalidate(PAGE_DATA);

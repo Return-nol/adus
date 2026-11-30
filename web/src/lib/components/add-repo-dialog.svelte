@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, errorMessage } from '#lib/api.js';
 	import type { Connection } from '#lib/components/connection-dialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -53,7 +53,7 @@
 			remote = await api<RemoteRepo[]>('GET', `/connections/${connection.id}/remote-repos`);
 		} catch (e) {
 			remote = [];
-			loadError = e instanceof ApiError ? e.message : 'Could not reach the server';
+			loadError = errorMessage(e);
 		} finally {
 			loading = false;
 		}
@@ -80,7 +80,7 @@
 				await api('POST', '/repositories', { connection_id: connection.id, external_id: id });
 				added++;
 			} catch (e) {
-				const why = e instanceof ApiError ? e.message : 'Could not reach the server';
+				const why = errorMessage(e);
 				failures.push(`${repo?.display_name ?? id}: ${why}`);
 			}
 		}

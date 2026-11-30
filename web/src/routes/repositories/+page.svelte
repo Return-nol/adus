@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import { session } from '#lib/session.svelte.js';
 	import AddRepoDialog from '#lib/components/add-repo-dialog.svelte';
 	import ConnectionDialog, {
@@ -38,10 +38,6 @@
 	// The server enforces admin too; this only disables controls for role `user`.
 	const isAdmin = $derived(session.user?.role === 'admin');
 
-	function fail(e: unknown) {
-		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
-	}
-
 	async function load() {
 		try {
 			[connections, repos, providers] = await Promise.all([
@@ -50,7 +46,7 @@
 				api<Provider[]>('GET', '/ai-providers')
 			]);
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		}
 		loaded = true;
 	}
@@ -81,7 +77,7 @@
 			await load();
 			warnWebhooks(r.webhook_errors);
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		}
 	}
 
@@ -89,7 +85,7 @@
 		try {
 			await api('PATCH', `/repositories/${repo.id}`, patch);
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		}
 		await load(); // also snaps a failed switch back
 	}
@@ -103,7 +99,7 @@
 					await api('DELETE', path);
 					await load();
 				} catch (e) {
-					fail(e); // e.g. 409 connection_in_use
+					toastError(e); // e.g. 409 connection_in_use
 				}
 			}
 		};

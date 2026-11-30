@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, errorMessage } from '#lib/api.js';
 	import { HOME_PATH, setUser, type User } from '#lib/session.svelte.js';
 	import AuthShell from '#lib/components/auth-shell.svelte';
 	import PasswordChecks from '#lib/components/password-checks.svelte';
@@ -46,7 +46,7 @@
 			setUser(await api<User>('POST', '/auth/setup', { email, password }));
 			await goto(HOME_PATH, { replace: true });
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Could not reach the server';
+			error = errorMessage(e);
 		} finally {
 			busy = false;
 		}

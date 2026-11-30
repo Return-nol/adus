@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { session } from '#lib/session.svelte.js';
 	import type { Provider } from '#lib/components/provider-dialog.svelte';
 	import * as Page from '#lib/components/page/index.js';
@@ -47,10 +47,6 @@
 		...serverErrors
 	});
 
-	function fail(e: unknown) {
-		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
-	}
-
 	function fill(s: Settings) {
 		saved = s;
 		form = toForm(s);
@@ -70,7 +66,7 @@
 			loaded = true;
 		} catch (e) {
 			loadError = true;
-			fail(e);
+			toastError(e);
 		}
 	}
 
@@ -106,7 +102,7 @@
 			if (e instanceof ApiError && e.code === 'invalid_glob') {
 				serverErrors = { ignoreText: e.message };
 				revealFirstError(serverErrors);
-			} else fail(e);
+			} else toastError(e);
 		} finally {
 			busy = false;
 		}
@@ -150,7 +146,7 @@
 			serverErrors = {};
 			toast.success('Ignore list reset to defaults');
 		} catch (e) {
-			fail(e);
+			toastError(e);
 		} finally {
 			busy = false;
 		}
