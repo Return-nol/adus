@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { navigating } from '$app/state';
+	import { loading } from '#lib/loading.svelte.js';
 	import { cubicOut } from 'svelte/easing';
 
 	// On finish, run from wherever the creep got to up to full width, then fade out.
@@ -17,7 +17,7 @@
 	}
 </script>
 
-{#if navigating.to}
+{#if loading.active}
 	<div
 		class="bar fixed inset-x-0 top-0 z-50 h-0.5 bg-primary"
 		role="progressbar"
@@ -28,7 +28,7 @@
 
 <style>
 	/* Hidden for the first 150 ms so quick navigations don't flash it, then it creeps towards 90%
-	   (fast at first, slowing down) until the navigation finishes. */
+	   (fast at first, slowing down) until the navigation or reload finishes. */
 	.bar {
 		transform-origin: left;
 		transform: scaleX(0);

@@ -2,8 +2,8 @@
 	import { BarChart } from 'layerchart';
 	import { DateFormatter } from '@internationalized/date';
 	import type { DateRange } from 'bits-ui';
-	import { navigating } from '$app/state';
 	import { reload } from '#lib/api.js';
+	import { loading } from '#lib/loading.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
 	import RepoName from '#lib/components/repo-name.svelte';
 	import { compact, count } from '#lib/components/reviews/review.js';
@@ -59,9 +59,6 @@
 	const rows = $derived(data.rows);
 	let query = $state('');
 	let pickerOpen = $state(false);
-	let refreshing = $state(false);
-	// A range or dimension change keeps the current figures on screen, dimmed, until the new ones arrive.
-	const pending = $derived(refreshing || navigating.to?.url.pathname === '/usage');
 
 	const totals = $derived(
 		daily.reduce(
@@ -95,12 +92,6 @@
 		{ label: 'Total', value: r.input_tokens + r.output_tokens },
 		{ label: 'Calls', value: r.calls }
 	];
-
-	async function refresh() {
-		refreshing = true;
-		await reload();
-		refreshing = false;
-	}
 
 	/** The calendar reports a half-picked range (start only) too; load once both ends are set. */
 	function setRange(next: DateRange | undefined) {
@@ -177,23 +168,17 @@
 				size="icon"
 				aria-label="Refresh"
 				title="Refresh"
-				disabled={pending}
-				onclick={refresh}
+				disabled={loading.active}
+				onclick={reload}
 			>
-				<RiRefreshLine class={cn(pending && 'animate-spin')} />
+				<RiRefreshLine class={cn(loading.active && 'animate-spin')} />
 			</Button>
 		</Page.Actions>
 	</Page.Header>
 
-	<div class="grid grid-cols-1 gap-6" aria-busy={pending}>
+	<div class="grid grid-cols-1 gap-6">
 		<!-- Totals for the range. -->
-		<section
-			aria-label="Totals"
-			class={cn(
-				'grid grid-cols-2 gap-3 transition-opacity lg:grid-cols-4',
-				pending && 'opacity-60'
-			)}
-		>
+		<section aria-label="Totals" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
 			<StatTile
 				size="lg"
 				label="Total tokens"
@@ -245,7 +230,7 @@
 					{/each}
 				</Section.Actions>
 			</Section.Header>
-			<Section.Content class={cn('transition-opacity', pending && 'opacity-60')}>
+			<Section.Content>
 				{#if empty}
 					<div
 						class="flex h-64 items-center justify-center rounded-lg border border-dashed border-border text-center text-xs text-muted-foreground"
@@ -298,7 +283,7 @@
 					</span>
 				</div>
 			</Section.Toolbar>
-			<Section.Content flush class={cn('transition-opacity', pending && 'opacity-60')}>
+			<Section.Content flush>
 				<Rows.Root columns={breakdownColumns} aria-label={`Usage by ${breakdownLabel[by]}`}>
 					<Rows.Header>
 						<Rows.Head>{breakdownLabel[by]}</Rows.Head>

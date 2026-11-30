@@ -1,6 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { toast } from 'svelte-sonner';
 import { goto, invalidate } from '$app/navigation';
+import { track } from '#lib/loading.svelte.js';
 
 export class ApiError extends Error {
 	status: number;
@@ -67,5 +68,5 @@ export function loadFailed(e: unknown): never {
 export const get = <T>(fetch: typeof globalThis.fetch, path: string) =>
 	api<T>('GET', path, undefined, { redirectOn401: false, fetch }).catch(loadFailed);
 
-/** Reruns the current page's `load` after a mutation. */
-export const reload = () => invalidate(PAGE_DATA);
+/** Reruns the current page's `load` (after a mutation, or a Refresh); shown by the progress bar. */
+export const reload = () => track(invalidate(PAGE_DATA));

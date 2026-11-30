@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { reload } from '#lib/api.js';
+	import { invalidate } from '$app/navigation';
+	import { PAGE_DATA, reload } from '#lib/api.js';
+	import { loading } from '#lib/loading.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
 	import RepoName from '#lib/components/repo-name.svelte';
 	import {
@@ -44,7 +46,6 @@
 	const statusFilter = $derived<ReviewStatus | typeof ALL>(data.filters.status ?? ALL);
 	const hideSkipped = $derived(data.filters.hideSkipped);
 	const page = $derived(data.filters.page);
-	let refreshing = $state(false);
 	let selected = $state.raw<Review | null>(null);
 	let sheetOpen = $state(false);
 
@@ -65,12 +66,6 @@
 		setParams({ ...updates, page: null });
 	const goTo = (next: number) => setParams({ page: String(next) });
 
-	async function refresh() {
-		refreshing = true;
-		await reload();
-		refreshing = false;
-	}
-
 	function resetFilters() {
 		setFilter({ repo: null, status: null, hide_skipped: null });
 	}
@@ -83,7 +78,8 @@
 	// Poll only while something is still queued or running; the cleanup also runs on page destroy.
 	$effect(() => {
 		if (!active) return;
-		const timer = setInterval(reload, REFRESH_MS);
+		// Background polls skip the progress bar and dimming.
+		const timer = setInterval(() => invalidate(PAGE_DATA), REFRESH_MS);
 		return () => clearInterval(timer);
 	});
 </script>
@@ -95,8 +91,8 @@
 			Audit automated and manual pull request reviews, token usage, and failures.
 		</Page.Description>
 		<Page.Actions>
-			<Button variant="outline" disabled={refreshing} onclick={refresh}>
-				<RiRefreshLine class={cn(refreshing && 'animate-spin')} /> Refresh
+			<Button variant="outline" disabled={loading.active} onclick={reload}>
+				<RiRefreshLine class={cn(loading.active && 'animate-spin')} /> Refresh
 			</Button>
 		</Page.Actions>
 	</Page.Header>
