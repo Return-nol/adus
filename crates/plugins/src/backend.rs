@@ -38,6 +38,15 @@ impl Default for Canned {
 }
 
 impl CodeIndexBackend {
+    /// Versi yang dilaporkan backend (status `Ready`).
+    pub fn version(&self) -> String {
+        match self {
+            CodeIndexBackend::Codegraph(bin) => bin.version.clone(),
+            #[cfg(feature = "test-support")]
+            CodeIndexBackend::Canned(_) => "canned".to_string(),
+        }
+    }
+
     pub async fn index(
         &self,
         root: &Path,
