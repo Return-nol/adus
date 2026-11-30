@@ -14,7 +14,7 @@ use adus_db::{
 };
 use adus_server::{
     AppState,
-    doctor::{self, Report, Status, Verdict, print_report},
+    doctor::{self, Group, Report, Status, Verdict, print_report},
 };
 use axum::http::StatusCode;
 use common::{
@@ -119,6 +119,20 @@ async fn doctor_ok_when_everything_is_healthy(pool: PgPool) {
     assert_eq!(report.verdict, Verdict::Ok);
     assert!(report.checks.iter().all(|c| c.status == Status::Ok));
     assert!(report.checks.len() >= 8, "{:?}", report.checks);
+    // Each check carries the dashboard card it belongs to.
+    let group = |prefix: &str| {
+        report
+            .checks
+            .iter()
+            .find(|c| c.name.starts_with(prefix))
+            .map(|c| c.group)
+    };
+    assert_eq!(group("Database"), Some(Group::Infrastructure));
+    assert_eq!(group("Redis"), Some(Group::Queue));
+    assert_eq!(group("Workers"), Some(Group::Queue));
+    assert_eq!(group("Default provider"), Some(Group::Integrations));
+    assert_eq!(group("Webhooks"), Some(Group::Integrations));
+    assert_eq!(group("Git:"), Some(Group::Infrastructure));
     // The test host (and CI) has git 2.31+ on PATH.
     let git: Vec<_> = report
         .checks

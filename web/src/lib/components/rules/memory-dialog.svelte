@@ -1,43 +1,13 @@
-<script lang="ts" module>
-	export type MemoryKind = 'convention' | 'exception' | 'fix_pattern';
-	export type MemoryEvidence = {
-		url: string;
-		pr_number: number | null;
-	};
-	export type Memory = {
-		id: string;
-		scope: 'global' | 'repo';
-		content: string;
-		repository_id: string | null;
-		source: 'manual' | 'pr_comment' | 'pr_learning';
-		source_url: string | null;
-		created_by: { id: string; email: string } | null;
-		enabled: boolean;
-		status: 'pending' | 'active' | 'rejected';
-		kind: MemoryKind;
-		context: string | null;
-		reason: string | null;
-		resolution: string | null;
-		evidence: MemoryEvidence[];
-		supersedes: string | null;
-		superseded_by: string | null;
-		created_at: string;
-	};
-	export const kindLabel: Record<MemoryKind, string> = {
-		convention: 'Convention',
-		exception: 'Exception',
-		fix_pattern: 'Fix pattern'
-	};
-</script>
-
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { api, ApiError } from '#lib/api.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
+	import { kindLabel, type Memory, type MemoryKind } from './knowledge.js';
 
 	// `memory` set = edit its content (`approve`: edit a pending one and approve it);
 	// null = create one in `repositoryId` (null = global).
@@ -46,32 +16,32 @@
 		memory,
 		repositoryId,
 		approve = false,
+		scopeLabel,
 		onsaved
 	}: {
 		open: boolean;
 		memory: Memory | null;
 		repositoryId: string | null;
 		approve?: boolean;
+		/** The scope the memory lives in, shown next to the title. */
+		scopeLabel: string;
 		onsaved: () => void;
 	} = $props();
 
-	let content = $state('');
-	let kind = $state<MemoryKind>('convention');
-	let context = $state('');
-	let reason = $state('');
-	let resolution = $state('');
 	let busy = $state(false);
-	let formError = $state('');
-
-	// Reset the form each time the dialog opens.
-	$effect(() => {
-		if (!open) return;
-		content = memory?.content ?? '';
-		kind = memory?.kind ?? 'convention';
-		context = memory?.context ?? '';
-		reason = memory?.reason ?? '';
-		resolution = memory?.resolution ?? '';
-		formError = '';
+	// A fresh form each time the dialog opens or closes (the derived reads `open`), seeded from the
+	// memory being edited; `$state` inside keeps it a mutable proxy for `bind:value`.
+	const form = $derived.by(() => {
+		void open;
+		const fresh = $state({
+			content: memory?.content ?? '',
+			kind: memory?.kind ?? ('convention' as MemoryKind),
+			context: memory?.context ?? '',
+			reason: memory?.reason ?? '',
+			resolution: memory?.resolution ?? '',
+			error: ''
+		});
+		return fresh;
 	});
 
 	function optionalText(value: string): string | null {
@@ -82,10 +52,11 @@
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		busy = true;
-		formError = '';
-		const nextContext = optionalText(context);
-		const nextReason = optionalText(reason);
-		const nextResolution = optionalText(resolution);
+		form.error = '';
+		const { content, kind } = form;
+		const nextContext = optionalText(form.context);
+		const nextReason = optionalText(form.reason);
+		const nextResolution = optionalText(form.resolution);
 		try {
 			if (memory && approve) {
 				const curatedChanged =
@@ -122,10 +93,12 @@
 				});
 			}
 			open = false;
-			toast.success(approve ? 'Memory approved' : memory ? 'Memory updated' : 'Memory added');
+			toast.success(
+				approve ? 'Memory approved' : memory ? 'Memory updated' : `Memory added to ${scopeLabel}`
+			);
 			onsaved();
 		} catch (e) {
-			if (e instanceof ApiError && e.code === 'validation_error') formError = e.message;
+			if (e instanceof ApiError && e.code === 'validation_error') form.error = e.message;
 			else toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
 		} finally {
 			busy = false;
@@ -136,19 +109,27 @@
 <Dialog.Root bind:open>
 	<Dialog.Content class="max-h-[90vh] overflow-y-auto">
 		<Dialog.Header>
-			<Dialog.Title>
+			<Dialog.Title class="flex flex-wrap items-center gap-2">
 				{approve ? 'Edit and approve memory' : memory ? 'Edit memory' : 'Add memory'}
+				<Badge variant="outline" class="font-mono font-normal">{scopeLabel}</Badge>
 			</Dialog.Title>
 		</Dialog.Header>
 		<form class="grid gap-4" onsubmit={submit}>
 			<div class="grid gap-2">
-				<Label for="m-content">Content</Label>
-				<Textarea id="m-content" required maxlength={2000} bind:value={content} />
+				<Label for="m-content">Memory note</Label>
+				<Textarea
+					id="m-content"
+					required
+					rows={3}
+					maxlength={2000}
+					placeholder="e.g. Never return raw database errors from resolvers; wrap them first."
+					bind:value={form.content}
+				/>
 			</div>
 			<div class="grid gap-2">
 				<Label>Kind</Label>
-				<Select.Root type="single" bind:value={kind}>
-					<Select.Trigger class="w-full" aria-label="Kind">{kindLabel[kind]}</Select.Trigger>
+				<Select.Root type="single" bind:value={form.kind}>
+					<Select.Trigger class="w-full" aria-label="Kind">{kindLabel[form.kind]}</Select.Trigger>
 					<Select.Content>
 						{#each Object.entries(kindLabel) as [value, label] (value)}
 							<Select.Item {value} {label}>{label}</Select.Item>
@@ -158,20 +139,21 @@
 			</div>
 			<div class="grid gap-2">
 				<Label for="m-context">Context (optional)</Label>
-				<Textarea id="m-context" rows={2} maxlength={2000} bind:value={context} />
+				<Textarea id="m-context" rows={2} maxlength={2000} bind:value={form.context} />
 			</div>
 			<div class="grid gap-2">
 				<Label for="m-reason">Reason (optional)</Label>
-				<Textarea id="m-reason" rows={2} maxlength={2000} bind:value={reason} />
+				<Textarea id="m-reason" rows={2} maxlength={2000} bind:value={form.reason} />
 			</div>
 			<div class="grid gap-2">
 				<Label for="m-resolution">Resolution (optional)</Label>
-				<Textarea id="m-resolution" rows={2} maxlength={2000} bind:value={resolution} />
+				<Textarea id="m-resolution" rows={2} maxlength={2000} bind:value={form.resolution} />
 			</div>
-			{#if formError}<p role="alert" class="text-sm text-destructive">{formError}</p>{/if}
+			{#if form.error}<p role="alert" class="text-sm text-destructive">{form.error}</p>{/if}
 			<Dialog.Footer>
+				<Button type="button" variant="outline" onclick={() => (open = false)}>Cancel</Button>
 				<Button type="submit" disabled={busy}>
-					{approve ? 'Approve' : memory ? 'Save' : 'Add'}
+					{approve ? 'Approve' : memory ? 'Save changes' : 'Add memory'}
 				</Button>
 			</Dialog.Footer>
 		</form>

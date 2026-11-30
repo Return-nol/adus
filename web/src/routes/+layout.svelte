@@ -49,7 +49,7 @@
 {:else if session.user}
 	<Sidebar.Provider>
 		<AppSidebar />
-		<div class="flex min-h-screen min-w-0 flex-1 flex-col">
+		<div class="flex min-h-screen min-w-0 flex-1 flex-col overflow-x-clip">
 			<header
 				class="flex h-14 items-center gap-3 border-b border-border/70 bg-background px-4 md:hidden"
 			>

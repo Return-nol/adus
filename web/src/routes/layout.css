@@ -23,6 +23,9 @@
 	--accent-foreground: oklch(0.21 0.0181 18.7); /* #201515 — ink */
 	--destructive: oklch(0.5412 0.1969 29.49); /* #c8281c — warm crimson */
 	--destructive-foreground: oklch(0.997 0.0041 91.45); /* #fffefb — on-primary */
+	/* Status-only hues (DESIGN.md exception): pills and dots, never CTAs or accents. */
+	--success: oklch(0.5 0.11 152); /* #2e7a4f — warm forest green */
+	--warning: oklch(0.58 0.13 68); /* #a8630c — warm amber-brown */
 	--border: oklch(0.8077 0.0214 91.62); /* #c5c0b1 — mute */
 	--input: oklch(0.6524 0.0178 95.33); /* #939084 — body-mid */
 	--ring: oklch(0.6696 0.222 37.42); /* #ff4f00 — primary */
@@ -60,6 +63,8 @@
 	--accent-foreground: oklch(0.997 0.0041 91.45); /* #fffefb — on-primary */
 	--destructive: oklch(0.7332 0.164 28.73); /* #ff7b6b — warm coral */
 	--destructive-foreground: oklch(0.21 0.0181 18.7); /* #201515 — ink */
+	--success: oklch(0.78 0.12 152); /* #7fcf9c — soft sage */
+	--warning: oklch(0.82 0.12 78); /* #f0bf6a — soft amber */
 	--border: oklch(0.3484 0.0145 71.59); /* #3f3932 — warm dark hairline */
 	--input: oklch(0.4702 0.0175 80.63); /* #605a50 — warm input border */
 	--ring: oklch(0.6696 0.222 37.42); /* #ff4f00 — primary */
@@ -79,6 +84,8 @@
 }
 
 @theme inline {
+	/* Page column width (`max-w-page`), shared by every dashboard page via `Page.Root`. */
+	--container-page: 60rem;
 	--font-sans: 'Mona Sans Variable', system-ui, -apple-system, sans-serif;
 	--font-display: 'Mona Sans Variable', system-ui, -apple-system, sans-serif;
 	--color-sidebar-ring: var(--sidebar-ring);
@@ -99,6 +106,8 @@
 	--color-border: var(--border);
 	--color-destructive: var(--destructive);
 	--color-destructive-foreground: var(--destructive-foreground);
+	--color-success: var(--success);
+	--color-warning: var(--warning);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-accent: var(--accent);
 	--color-muted-foreground: var(--muted-foreground);
@@ -125,6 +134,11 @@
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
+	}
+	/* Always reserve the scrollbar's space, so long pages (Settings) keep the same column width
+	   as short ones instead of losing ~15px when a classic scrollbar appears. */
+	html {
+		scrollbar-gutter: stable;
 	}
 	body {
 		@apply bg-background text-foreground antialiased selection:bg-primary/20 selection:text-foreground;

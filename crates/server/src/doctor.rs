@@ -30,10 +30,24 @@ pub enum Status {
     Ok,
 }
 
+/// Kelompok tampilan di dashboard (System status); CLI tidak memakainya.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    /// Redis, worker, dead-letter stream.
+    Queue,
+    /// Postgres, migrasi, `git`.
+    #[default]
+    Infrastructure,
+    /// Provider AI, key, connection, webhook.
+    Integrations,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub name: String,
     pub status: Status,
+    pub group: Group,
     /// Apa akibatnya bagi review. Kosong jika `Ok`.
     pub impact: Option<String>,
     /// Apa yang harus dilakukan. Kosong jika `Ok`.
@@ -59,6 +73,7 @@ impl Check {
         Check {
             name: name.into(),
             status: Status::Ok,
+            group: Group::default(),
             impact: None,
             fix: None,
         }
@@ -68,6 +83,7 @@ impl Check {
         Check {
             name: name.into(),
             status,
+            group: Group::default(),
             impact: Some(impact.to_string()),
             fix: Some(fix.to_string()),
         }
@@ -91,12 +107,29 @@ pub async fn run(state: &AppState) -> Report {
     let mut core = Vec::new();
     let mut extra = Vec::new();
 
-    if check_database(state, &mut core).await {
+    // Each checker appends; the new entries get that checker's group.
+    let tag = |v: &mut Vec<Check>, from: usize, group: Group| {
+        v[from..].iter_mut().for_each(|c| c.group = group);
+    };
+
+    let (c, e) = (core.len(), extra.len());
+    let db_ok = check_database(state, &mut core).await;
+    tag(&mut core, c, Group::Infrastructure);
+    if db_ok {
+        let c = core.len();
         check_settings(state, &mut core).await;
+        tag(&mut core, c, Group::Integrations);
     }
+    let c = core.len();
     check_redis(state, &mut core, &mut extra).await;
+    tag(&mut core, c, Group::Queue);
+    tag(&mut extra, e, Group::Queue);
+    let e = extra.len();
     check_git(state, &mut extra).await;
+    tag(&mut extra, e, Group::Integrations);
+    let e = extra.len();
     check_git_binary(&mut extra).await;
+    tag(&mut extra, e, Group::Infrastructure);
 
     let verdict = if core.iter().any(|c| c.status == Status::Fail) {
         Verdict::NotRunning
