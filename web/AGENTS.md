@@ -61,6 +61,7 @@ Compound parts are imported as `import * as X from '…/index.js'`.
 - **Shared bits:**
   - `StatusPill` (`tone`, `pulse`) and `MetaChip` (bordered chip, muted label, mono value).
   - `StatTile` (`label`, formatted `value`, `size` `sm` in sheets / `lg` in a page summary, hint as `children`).
+  - `UserAvatar` (`email`, `size` in px) inside a round `relative overflow-hidden` container: the initial, covered by the user's Gravatar when one exists.
   - `RepoName`: the server `display_name`, never rebuilt from parts, with the namespace muted.
   - `CopyCode`: an inline command with a Copy button.
   - `SegmentedControl` (`bind:value`; `options` with optional `count` / `icon`) and `SearchInput`.

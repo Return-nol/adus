@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import BrandMark from '#lib/components/brand-mark.svelte';
 	import { navPillClass } from '#lib/components/page/pill.js';
+	import UserAvatar from '#lib/components/user-avatar.svelte';
 	import StatusPill from '#lib/components/status-pill.svelte';
 	import ThemeToggle from '#lib/components/theme-toggle.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -57,7 +58,6 @@
 
 	const isAdmin = $derived(session.user?.role === 'admin');
 	const email = $derived(session.user?.email ?? '');
-	const initial = $derived(email.charAt(0).toUpperCase() || '?');
 	const adminActive = $derived(adminLinks.some((l) => isActive(l.href)));
 	const pill = $derived(health.verdict ? verdictPill[health.verdict] : null);
 
@@ -71,7 +71,7 @@
 		'sticky top-0 z-30 h-topbar border-b border-border/80 bg-background/90 backdrop-blur-md';
 	const rowClass = 'mx-auto flex h-full max-w-6xl items-center gap-3 px-5 sm:px-8';
 	const avatarClass =
-		'inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground transition-colors outline-none hover:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/50';
+		'relative inline-flex size-8 shrink-0 items-center overflow-hidden justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground transition-colors outline-none hover:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/50';
 	// ThemeToggle sizes its own buttons at text-xs; the top bar keeps every label at text-sm or larger.
 	const themeClass = '[&_[role=radio]]:text-sm';
 	const healthLinkClass =
@@ -171,7 +171,7 @@
 
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger class={avatarClass} aria-label="Account menu">
-					{initial}
+					<UserAvatar {email} size={32} />
 				</DropdownMenu.Trigger>
 				<DropdownMenu.Content align="end" class="w-64">
 					<div class="px-1.5 py-1.5">

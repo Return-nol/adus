@@ -5,10 +5,10 @@
 	import PasswordForm from '#lib/components/profile/password-form.svelte';
 	import SplitRow from '#lib/components/profile/split-row.svelte';
 	import StatusPill from '#lib/components/status-pill.svelte';
+	import UserAvatar from '#lib/components/user-avatar.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 
 	const user = $derived(session.user);
-	const initial = $derived(user?.email.slice(0, 1).toUpperCase() ?? '?');
 </script>
 
 <Page.Root>
@@ -16,10 +16,10 @@
 	<Page.Header divider>
 		<div class="flex min-w-0 items-center gap-3.5">
 			<span
-				class="inline-flex size-11 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-primary/12 text-base font-semibold text-primary"
+				class="relative inline-flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-full border border-primary/25 bg-primary/12 text-base font-semibold text-primary"
 				aria-hidden="true"
 			>
-				{initial}
+				<UserAvatar email={user?.email ?? ''} size={44} />
 			</span>
 			<div class="min-w-0">
 				<div class="flex flex-wrap items-center gap-2.5">
