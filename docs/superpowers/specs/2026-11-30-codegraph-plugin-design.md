@@ -131,3 +131,138 @@ Rules for both:
 ## 7. Open for the product owner
 
 - Final user-facing name of the section ("Plugins" vs "Add-ons" / "Integrations").
+
+## Appendix A: codegraph v1.6.7 CLI contract
+
+Recorded 2026-11-30 by the Task 1 spike. The win32-x64 build was run on Windows 11 against a copy of `crates/plugins/tests/fixtures/sample-repo/` (made a git repo with one commit, like a review clone). The linux-x64 archive was hash-checked and listed but never run. The JavaScript in `lib/dist/` is identical in both archives (same file list; `lib/dist/bin/codegraph.js` is byte-identical), so the CLI behaviour seen on Windows applies to Linux except where noted. Anything marked **(from source, not observed)** was read in the shipped `lib/dist/*.js` (compiled from `src/*.ts` at v1.6.7) and not seen at run time.
+
+### A.1 Archives
+
+| Asset | Bytes | SHA-256 (matches the pinned value) |
+|---|---|---|
+| `codegraph-linux-x64.tar.gz` | 65,245,706 | `55910bef8053997c5ffd0224e87d6543a498f0ad7ac320458fb33df662217a16` |
+| `codegraph-win32-x64.zip` | 56,032,608 | `b2c7c9d71ecb7616103f50b9592e15cbc21877667d3c4f530a48ed354060ad2c` |
+
+**linux-x64 tar.gz:** GNU-format tar (`ustar  ` magic), 1,736 entries: 60 directories, 1,676 regular files, **no symlinks and no hardlinks**. No absolute paths and no `..` components; the longest path is 95 characters, so no long-name extension headers. Owner `runner/runner` (ignore on extract). Every entry sits under one top-level directory `codegraph-linux-x64/`, which holds `bin/`, `lib/` and `node`. Unpacked size is about 296 MiB (310,255,301 bytes of file data); the plan's `DOWNLOAD_MAX_BYTES` caps the compressed download only, and the data volume needs about 300 MiB per installed version.
+
+- **Entrypoint:** `codegraph-linux-x64/bin/codegraph`, a 1,103-byte POSIX `sh` script. It follows symlinks to itself, sets `DIR` to the bundle root (`$(cd "$(dirname "$SELF")/.." && pwd)`), exports `CODEGRAPH_HOST_PPID=${CODEGRAPH_HOST_PPID:-$PPID}`, and runs `exec "$DIR/node" --liftoff-only --disable-warning=ExperimentalWarning --max-semi-space-size=16 "$DIR/lib/dist/bin/codegraph.js" "$@"`. It needs `/bin/sh`, `dirname` and `pwd` (and `readlink` only when it is reached through a symlink).
+- **Exec bits in the archive (mode 0755), 67 files:** `bin/codegraph`, `node`, `lib/dist/bin/codegraph.js`, and 64 `*.wasm` grammar files plus `lib/node_modules/sisteransi/{package.json,readme.md}`. Only `bin/codegraph` and `node` need the exec bit to run; the others are read as data. All other files are 0644 and directories 0755. Applying the archive modes as-is is enough.
+- **Runtime:** the bundled `node` is Node v24.22.1 (version string inside the binary; the Linux binary was not run). It is an x86-64 glibc ELF with interpreter `/lib64/ld-linux-x86-64.so.2` and these `NEEDED` libraries: `libdl.so.2`, `libstdc++.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libpthread.so.0`, `libc.so.6`, `ld-linux-x86-64.so.2`. It needs at most `GLIBC_2.28` and `GLIBCXX_3.4.21`. The native addon `lib/kernel/codegraph-kernel.node` needs `libgcc_s.so.1` and `libc.so.6` with at most **`GLIBC_2.34`**. So it does not run on musl/Alpine. `debian:trixie-slim` (glibc 2.41) should be enough, but whether `libstdc++6` is present in the runtime image is **not verified** (Debian's `apt` depends on it, so it is normally there). Task 9's Linux gate should run `codegraph version` in the real image.
+- **git at run time:** in a git work tree, codegraph lists files with `git ls-files` / `git rev-parse` / `git check-ignore` (`execFileSync('git', …)`, 5–30 s timeouts) **(from source, not observed)**. So the child's `PATH` must contain `git`, or `.gitignore` is not honoured.
+
+**win32-x64 zip:** 1,737 entries under `codegraph-win32-x64/`: `bin/codegraph` (sh, for Git Bash), `bin/codegraph.cmd` (`@"%~dp0..\node.exe" --liftoff-only --disable-warning=ExperimentalWarning --max-semi-space-size=16 "%~dp0..\lib\dist\bin\codegraph.js" %*`), `node.exe` (Node v24.22.1, observed), `lib/`. Windows has no download path in Adus (`ADUS_CODEGRAPH_BIN` only). An operator pointing `ADUS_CODEGRAPH_BIN` at `codegraph.cmd` makes Rust spawn a batch file through `cmd.exe`. A runner that wants to avoid batch-argument quoting can instead run `node.exe` with the three flags and `lib\dist\bin\codegraph.js` (this is exactly what `codegraph.cmd` does; the spike ran it both ways).
+
+Launching `codegraph.js` **without** `--liftoff-only` makes it re-launch itself once through `spawnSync(process.execPath, …)`. This can be turned off with `CODEGRAPH_NO_RELAUNCH=1` **(from source, not observed)**. The launchers always pass the flag, so no second process was seen.
+
+### A.2 Commands (exact)
+
+`<root>` below is the absolute clone root. The spike passed it as a Windows path (`C:\…`). The child ran with `stdin` = `/dev/null` and its cwd = `<root>`.
+
+| Purpose | Command | Exit / output |
+|---|---|---|
+| Version / smoke test | `codegraph version` (also `--version`, `-v`) | exit 0; stdout is exactly `1.6.7\n` (LF, no prefix, no colour, nothing on stderr). Fixture: `version.txt`. |
+| Headless full index of a fresh clone | `codegraph init -y <root>` | exit 0 after about 1.7 s for the 4-file sample (about 3.3 s for the 124-file `crates/` tree). It writes `<root>/.codegraph/` and builds the full index in the same run; nothing is prompted (`-y` takes every default). stdout is human progress text (`@clack/prompts` box glyphs, includes the absolute root path); stderr is empty. **Never surface this text to the model.** |
+| Quiet full rebuild of an initialised root | `codegraph index -q <root>` | exit 0 with **no output at all**; exit 1 if `!result.success` or on error; exit 1 with `[ERR] CodeGraph not initialized in <root>` (stderr) when `init` has not run. `index` requires a prior `init`. |
+| Post-index health check | `codegraph status --json <root>` | exit 0; one JSON line. Use `initialized == true` and `index.state == "complete"` (values: `"indexing"`, `"complete"`, `"partial"`, `"failed"`, `null` (from source)). `--strict` also exits 1 when any language is "unparsed", which is too strict for real repositories. |
+| Symbol query | `codegraph query <name> --kind <kind> --limit <n> --json -p <root>` | exit 0; stdout is a JSON array (A.3). Fixtures: `query_exact.json` = `query Cache --kind struct --limit 5 --json -p <root>`, `query_fuzzy.json` = `query cache --limit 10 --json -p <root>`. |
+| Callers | `codegraph callers <name> --json -p <root>` (optional `--file <path-or-suffix>`, `--limit <n>`, default 20) | exit 0; stdout is a JSON object (A.4), **except when the symbol is unknown** (see below). Fixtures: `callers.json` = `callers normalize_key --json -p <root>`, `callers_none.json` = `callers render_report --json -p <root>`, `callers_not_found.txt` = `callers nosuchsymbol --json -p <root>`. |
+
+Notes that later tasks rely on:
+
+- **`init` exit status is weak.** `init -y` exits 0 even when it found no files (`! No files found to index`, observed in an empty directory). It also never checks `result.success` (from source, not observed): only a thrown error exits 1. Run `status --json` after `init` and require `index.state == "complete"`. Running `init` again on an initialised root does not re-index; it exits 0 with `Already initialized` (from source).
+- `init`/`index` refuse a root that is the filesystem root, equal to `HOME`, or a **parent of `HOME`** (exit 1 unless `--force`; `os.homedir()` is `USERPROFILE` on Windows and `HOME` on Unix) (from source, not observed). The per-review scratch `HOME` must therefore sit **outside** the clone (a sibling dir), never inside it.
+- **Options end with `--`.** `codegraph query --json --limit 3 -p <root> -- normalize_key` works (observed). Put every option before `--` and the name after it, so a name starting with `-` cannot be read as an option.
+- `query`: `--limit` defaults to 10. When more than `limit` results exist, the JSON holds exactly `limit` items and `Results truncated at <n>; pass --limit to widen.` goes to **stderr** (observed with `--limit 2`). No match gives `[]\n`, exit 0. An unknown `--kind` (e.g. `bogus`) also gives `[]`, exit 0. Valid kinds: `file, module, class, struct, interface, trait, protocol, function, method, property, field, variable, constant, enum, enum_member, type_alias, namespace, parameter, import, export, route, component, union` (from source).
+- `query` is a ranked fuzzy/full-text search: it is case-insensitive (`cache` and `Cache` gave the same list) and it matches by prefix (`norm` → `normalize_key`). It also returns `file` and `import` nodes (e.g. `cache.rs`, and `use crate::cache::{…}` as kind `import`, name `crate`). Results are ordered by `score` (unbounded, relative only), with generated files last. Adus still has to put exact-name matches first and should drop `file`/`import` kinds unless asked for them.
+- `callers` resolves the name **exactly and case-sensitively**. It also accepts qualified names (`Cache::fetch`) and narrows with `--file src/cache.rs` (path or suffix). `normalize`, `NORMALIZE_KEY` and `src/report.rs` were all "not found".
+- **Unknown symbol for `callers` is not JSON.** stdout is one plain-text line and the exit code is still 0. Examples: `[i] Symbol "nosuchsymbol" not found\n`, or with suggestions `[i] Symbol "normalize" not found — did you mean: normalize_key, crate?` The `—` is U+2014, even in ASCII mode. The `[i]` prefix is the ASCII glyph. On Linux with `TERM` unset it would be `ℹ` unless `CODEGRAPH_ASCII=1` (from source). A parser should treat "stdout does not start with `{`" as "no such symbol", not as a parse error. An empty name also goes down this path and prints suggestions.
+- `query`/`callers` on an uninitialised root exit 1 with `[ERR] CodeGraph not initialized in <root>` on stderr. With `-p`, codegraph first **walks up the parents** of `<root>` looking for an initialised `.codegraph/` and uses the nearest one it finds. Adus should only query after its own index step succeeded.
+- When an indexed file changed on disk after indexing, a warning goes to stderr in `--json` mode and the JSON gains `changedOnDisk: [paths]` (from source). This cannot happen in a review clone that nobody edits.
+- Timing on Windows: `query`/`callers` take about 0.3 s each against the 124-file index (node start-up dominates).
+
+### A.3 `query --json` shape
+
+A JSON array (pretty-printed, 2-space indent), one element per hit: `{ "node": Node, "score": number }`. The type also allows an optional `highlights: string[]`, which was not seen. `Node` fields seen:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | `"<kind>:<32 hex>"` (stable across runs for the same content), or `"file:<relative path>"` for files |
+| `kind` | string | one of the kinds in A.2 |
+| `name` | string | simple name (`new`, `fetch`; `crate` for a Rust `use` import; `cache.rs` for a file) |
+| `qualifiedName` | string | `Cache::new`, `Store::fetch`; plain name for free functions; relative path for files |
+| `filePath` | string | **relative to the root, `/`-separated** on Windows too (e.g. `src/cache.rs`) |
+| `language` | string | e.g. `rust` |
+| `startLine`, `endLine` | number | **1-based, inclusive**; the range is the item itself, without its doc comment (`struct Cache` = 4–6; doc comment on line 3). A trait method declaration is a single line (`Store::fetch` 4–4). A file node is 1–last line. |
+| `startColumn`, `endColumn` | number | 0-based |
+| `docstring` | string, optional | doc-comment text without the `///` |
+| `signature` | string, optional | absent for structs/files; for functions/methods it is the parameter list and return type, e.g. `(key: &str) -> String`; for imports it is the whole `use …;` line |
+| `visibility` | string or `null` | `public`/`private`/…; `null` for files and imports |
+| `isExported`, `isAsync`, `isStatic`, `isAbstract` | bool | |
+| `returnType` | string, optional | normalised (`String`, `Option`, `self`) |
+| `updatedAt` | number | ms since the epoch. **Varies per run**, so tests must not compare it |
+
+The type also allows `decorators?: string[]` and `typeParameters?: string[]` (from source). Unknown fields should be ignored when parsing.
+
+### A.4 `callers --json` shape
+
+One JSON object (pretty-printed):
+
+| Field | Type | Notes |
+|---|---|---|
+| `symbol` | string | the name as given |
+| `targets` | array of Definition | every definition the name resolved to |
+| `ambiguous` | bool | `true` when there is more than one distinct definition (e.g. `fetch` → `Cache::fetch` and `Store::fetch`) |
+| `aggregation` | `"definition"` or `"union"` | `"union"` when ambiguous |
+| `file` | string, optional | present only when `--file` was given |
+| `filteredOut` | bool | `true` when `--file` matched no definition, so all are shown |
+| `note` | string, optional | explains `filteredOut` |
+| `changedOnDisk` | string[], optional | see A.2 |
+| `definitions` | array | one per definition group: `{ definition: Definition, roots: [id], callers: [CallerRow with id], edges: [Edge], total, limit, truncated }` |
+| `callers` | array of CallerRow | **the union across definitions, capped at `limit`**; this is the list to use |
+| `total` | number | callers before the cap |
+| `limit` | number | default 20 |
+| `truncated` | bool | `total > limit` (observed with `--limit 1`: 1 row, `total` 3, `truncated: true`) |
+
+`Definition` = `{ name, kind, filePath, startLine, id, qualifiedName, language }`.
+
+`CallerRow` = `{ name, kind, filePath, startLine, relationships: string[], lines: number[], recursive: bool }`, plus `id` inside `definitions[].callers`.
+
+- **There is no end line for a caller.** Only `startLine` (1-based) of the calling item is given. In return, `lines` holds the **1-based call-site lines** inside that caller: `lookup` → `[6]`, `Cache::insert` → `[16]`. It comes from the edges' `line` (at most one entry per distinct line; the human output shows the first 10). If Adus needs the caller's full range (e.g. to scan it as §5.5 describes), it must get `endLine` from `query`. With `lines` present, that scan is likely unnecessary. This is for the product owner or plan to decide.
+- `relationships` holds edge kinds such as `"calls"` and **`"imports"`**. A file that imports the symbol appears as a caller with `kind: "file"`, `name: "report.rs"`, `startLine: 1`, `relationships: ["imports"]`, `lines: [1]`. Adus should keep only rows whose `relationships` contain `"calls"` (or list imports separately).
+- Trait dispatch: calling `cache.fetch(&key)` on a `&Cache` resolved to `Cache::fetch` (caller `lookup`, line 7). codegraph also links the trait declaration to the impl, so `Store::fetch` (kind `method`, `src/store.rs:4`, `lines: [4]`) shows up as a "caller" of `Cache::fetch`, while `Store::fetch` itself has 0 callers. Dynamic dispatch through `dyn Store` was not tested.
+- Order: non-test callers first, then test callers (from source); within each, index order.
+- `Edge` (inside `definitions[].edges`) = `{ source, target, kind, metadata: { confidence, resolvedBy, refName }, line (1-based), column (0-based), provenance (null or "tree-sitter" | "scip" | "heuristic") }`.
+- A symbol that exists but has no callers gives the full object with `callers: []`, `total: 0` (`callers_none.json`; `Cache::new` behaves the same).
+
+### A.5 Files written, daemon, watcher, telemetry
+
+- **Index location:** always `<root>/.codegraph/`, holding `.gitignore` (229 bytes: `*` and `!.gitignore`, so git ignores the folder's contents but the `.codegraph/` folder itself still shows as untracked in `git status`), `codegraph.db`, `codegraph.db-wal` and `codegraph.db-shm` (WAL mode; `-wal`/`-shm` were left behind after a read-only query). During a rebuild it also holds `writer.pid` / `rebuild.pid`, and on errors `errors.log` (from source). With MCP/daemon use it would also hold `daemon.pid`, `daemon.log` and `daemon.sock` (from source); none appeared in any spike run. `CODEGRAPH_DIR` only renames the folder: it must be a plain name, with no separators or `..` (from source). On a WSL `/mnt/<drive>` path the default name becomes `.codegraph-wsl`. **Set `CODEGRAPH_DIR=.codegraph` so the name is always the same**, and hide `.codegraph` like `.git`. The index cannot be placed outside the root.
+- **Outside the root:** with `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_{CONFIG,CACHE,DATA,STATE}_HOME`, `TEMP` and `TMP` all pointed at a scratch dir, the only thing written outside the root was `TEMP/node-compile-cache/v24.22.1-x64-…/` (Node's compile cache, about 43 small files). Nothing was written to `~/.codegraph` (scratch or real), and the real `~/.codegraph`, `%LOCALAPPDATA%\codegraph`, `%APPDATA%\codegraph` and `%TEMP%` were unchanged (before/after snapshot). Without the telemetry env, codegraph would write `~/.codegraph/telemetry.json` and `telemetry-queue.jsonl` (from source, not observed). The MCP daemon registry lives in `~/.codegraph/daemons/` (from source).
+- **No daemon from `version`, `init`, `index`, `status`, `query`, `callers`.** After every command no process from the spike bundle was left running (checked with `Win32_Process` filtered on the bundle path), no `daemon.pid` existed, and no named pipe `\\.\pipe\codegraph-<hash of root>` existed. The only codegraph pipe on the host belonged to the user's own v1.4.1 daemon. A detached daemon is spawned only by the MCP server (`serve --mcp`) (from source). **`CODEGRAPH_NO_DAEMON=1`** opts out of that (from source; it does not change any CLI command used here). Set it anyway.
+- **No file watcher from these commands.** `FileWatcher` is created only by the MCP server and by `codegraph ui` (from source).
+- **Do NOT set `CODEGRAPH_NO_WATCH=1` for `init`.** With it set, `init -y` in a git repository **installs git hooks** `post-commit`, `post-merge` and `post-checkout` into `<root>/.git/hooks/` to keep the index in sync (observed). The same happens on a WSL `/mnt/<drive>` path. **Set `CODEGRAPH_FORCE_WATCH=1` instead**: that makes the "watching disabled" check return nothing, so `init` never offers or installs hooks (observed: no hooks with it set). This only affects that decision, because the CLI starts no watcher.
+- **Watchdog child:** `init` and `index` start one **non-detached** helper, `node -e <watchdog source> <parent pid> …` (stdin pipe, parent is the main process). It exits with the command (observed: present during `init`/`index`, gone afterwards). **`CODEGRAPH_NO_WATCHDOG=1`** prevents it (observed: only the main process during `index`). On Unix, killing the process group also covers it.
+- **Telemetry:** `DO_NOT_TRACK=1` (any value except empty, `0` or `false`) or `CODEGRAPH_TELEMETRY=0` turns telemetry off and nothing is recorded or written (from source). The observed result matches: with both set, no `telemetry*.json*` files appeared anywhere. A contrast run without them was not done, because it would have sent data. Update checks run only in MCP paths and are off with `DO_NOT_TRACK` or `CODEGRAPH_NO_UPDATE_CHECK=1` (from source).
+- **Never run `codegraph` with no arguments.** With no subcommand it starts the interactive agent installer (from source).
+
+### A.6 Recommended child environment
+
+On top of the plan's cleared environment (`PATH` with `git`, plus `SYSTEMROOT`/`WINDIR` on Windows; `HOME`, `USERPROFILE`, `XDG_*`, `TEMP` and `TMP` set to a per-review scratch dir **outside** the clone; `APPDATA`/`LOCALAPPDATA` under it on Windows):
+
+```
+CODEGRAPH_TELEMETRY=0
+DO_NOT_TRACK=1
+CODEGRAPH_NO_DAEMON=1
+CODEGRAPH_NO_UPDATE_CHECK=1
+CODEGRAPH_FORCE_WATCH=1      # never install git hooks (do NOT set CODEGRAPH_NO_WATCH)
+CODEGRAPH_NO_WATCHDOG=1      # no helper child process
+CODEGRAPH_DIR=.codegraph     # fixed index folder name
+CODEGRAPH_ASCII=1            # deterministic "[i]"/"[ERR]" prefixes on every OS
+NO_COLOR=1
+```
+
+The fixtures were produced with this set, except `CODEGRAPH_DIR` (the default `.codegraph` applied), on a cleared environment. A second run with the full set, `CODEGRAPH_DIR` included, wrote the index to `<root>/.codegraph`, reported `index.state: "complete"`, installed no hooks, and returned `callers` output byte-identical to `callers.json` (observed; callers rows carry no timestamps). The JSON fixtures contain **only root-relative `/` paths**. Absolute paths appear only in `status --json` (`projectPath`/`indexPath`, native separators) and in `init` progress text, none of which is a fixture. Fields that change between runs: `updatedAt` in `query` output (and `lastIndexed` in `status`). Node `id`s were the same across runs. `callers_not_found.txt` is an extra fixture the brief did not list: it holds the non-JSON stdout of an unknown `callers` symbol, which the parser must handle.
+
+### A.7 Gate (plan Task 1 Step 4)
+
+Passed. `query` and `callers` both have `--json` output, and no daemon or watcher is started by the commands Adus uses. The only child process (the watchdog) is not detached and can be turned off with `CODEGRAPH_NO_WATCHDOG=1`.
