@@ -15,8 +15,8 @@
 </script>
 
 <!-- A row list that is a table when its container is at least 56rem wide (`@4xl`) and a stack of
-mini-cards below that, from one markup. A container query rather than a viewport one, because the
-sidebar takes a varying share of the screen. -->
+mini-cards below that, from one markup. A container query rather than a viewport one, so the layout
+follows the card's own width wherever it sits. -->
 <div class="@container min-w-0">
 	<div
 		bind:this={ref}

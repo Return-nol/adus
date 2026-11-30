@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import BrandMark from '#lib/components/brand-mark.svelte';
 	import { cn } from '#lib/utils.js';
 
 	// Signed-out pages: dot-grid backdrop with a soft orange glow, the brand lockup and one card for the form.
@@ -33,12 +34,7 @@
 
 	<div class="flex w-full max-w-[26rem] flex-col items-center">
 		<div class="mb-7 flex flex-col items-center text-center">
-			<span
-				class="mb-3.5 flex size-12 items-center justify-center rounded-xl bg-primary text-2xl shadow-sm"
-				aria-hidden="true"
-			>
-				🛀
-			</span>
+			<BrandMark size="lg" class="mb-3.5 shadow-sm" />
 			<span class="font-display text-lg font-medium tracking-tight">Adus</span>
 			<span class="mt-0.5 font-mono text-[11.5px] text-muted-foreground">AI Code Reviewer</span>
 		</div>

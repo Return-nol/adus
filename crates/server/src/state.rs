@@ -6,6 +6,8 @@ use adus_llm::router::ChatService;
 use adus_queue::Queue;
 use sqlx::PgPool;
 
+use crate::doctor::DoctorCache;
+
 /// State bersama untuk semua handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -19,4 +21,6 @@ pub struct AppState {
     pub queue: Queue,
     /// Router key LLM; dipakai bersama dengan engine review di worker.
     pub chat: Arc<dyn ChatService>,
+    /// Last doctor report, refreshed in the background by `adus serve`.
+    pub doctor: DoctorCache,
 }

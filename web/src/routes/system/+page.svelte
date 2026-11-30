@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { ApiError } from '#lib/api.js';
+	import { loadHealth } from '#lib/health.svelte.js';
 	import { session } from '#lib/session.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
 	import * as Section from '#lib/components/section/index.js';
@@ -20,7 +21,6 @@
 	const isAdmin = $derived(session.user?.role === 'admin');
 	// The report is only ever replaced, never mutated: `$state.raw` skips the proxy.
 	let report = $state.raw<Report | null>(null);
-	let checkedAt = $state.raw<Date | null>(null);
 	let busy = $state(false);
 	let loadError = $state(false);
 
@@ -60,13 +60,15 @@
 		};
 	});
 
-	const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+	const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-	async function run() {
+	const checkedAt = $derived(report ? new Date(report.checked_at) : null);
+
+	// The first load shows the server's cached report; "Run again" re-runs every check.
+	async function run(fresh: boolean) {
 		busy = true;
 		try {
-			report = await api<Report>('GET', '/admin/doctor');
-			checkedAt = new Date();
+			report = await loadHealth(fresh);
 			loadError = false;
 		} catch (e) {
 			loadError = report === null;
@@ -77,7 +79,7 @@
 	}
 
 	onMount(() => {
-		if (isAdmin) run();
+		if (isAdmin) run(false);
 	});
 </script>
 
@@ -98,12 +100,12 @@
 					)}
 					aria-hidden="true"
 				></span>
-				Last checked at <time datetime={checkedAt.toISOString()}>{time.format(checkedAt)}</time>
+				Last checked <time datetime={checkedAt.toISOString()}>{time.format(checkedAt)}</time>
 			</Page.Description>
 		{/if}
 		{#if isAdmin}
 			<Page.Actions>
-				<Button variant="outline" disabled={busy} onclick={run}>
+				<Button variant="outline" disabled={busy} onclick={() => run(true)}>
 					<RiRefreshLine class={cn(busy && 'animate-spin')} />
 					{busy ? 'Checking…' : 'Run again'}
 				</Button>
@@ -122,7 +124,9 @@
 				<Empty.Description>Check that the server is running, then try again.</Empty.Description>
 			</Empty.Header>
 			<Empty.Content>
-				<Button variant="outline" size="sm" disabled={busy} onclick={run}>Retry</Button>
+				<Button variant="outline" size="sm" disabled={busy} onclick={() => run(false)}>
+					Retry
+				</Button>
 			</Empty.Content>
 		</Empty.Root>
 	{:else if !report || !summary}

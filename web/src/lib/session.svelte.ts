@@ -24,7 +24,7 @@ export const session = $state<{ user: User | null; ready: boolean; error: boolea
 export const PUBLIC_PATHS = ['/login', '/setup'];
 
 /** Where a signed-in user lands. */
-export const HOME_PATH = '/repositories';
+export const HOME_PATH = '/reviews';
 
 // Bumped by every session change so a slower, older `loadSession` cannot overwrite a newer result.
 let generation = 0;

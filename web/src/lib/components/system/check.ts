@@ -10,8 +10,13 @@ export type Check = {
 	impact: string | null;
 	fix: string | null;
 };
-/** `GET /admin/doctor`: the same checks as `adus doctor`, failures first. */
-export type Report = { verdict: Verdict; checks: Check[] };
+/** `GET /admin/doctor`: the cached result of the `adus doctor` checks, failures first (`?fresh=true` re-runs them). */
+export type Report = {
+	verdict: Verdict;
+	checks: Check[];
+	/** RFC 3339 time the cached report was produced. */
+	checked_at: string;
+};
 
 export const groups: { id: CheckGroup; title: string; description: string }[] = [
 	{

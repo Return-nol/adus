@@ -51,9 +51,10 @@ Every page uses the same parts so headers, cards and widths line up. Workflow fo
 
 Compound parts are imported as `import * as X from '…/index.js'`.
 
+- **App shell:** `top-bar.svelte` (sticky navigation, `h-topbar`) and `brand-mark.svelte` (the logo tile; use it, never an emoji). The admin health pill reads `#lib/health.svelte.js` (`loadHealth(fresh)`, `verdictPill`), which System status shares. Height tokens in `layout.css`: `--spacing-topbar` (bar) and `--spacing-anchor` (bar + pill band); anything sticky below the bar uses `top-topbar`, and anchor targets use `scroll-mt-anchor`. Top-bar links reuse `navPillClass` from `page/pill.ts`.
 - **`Page.*`** (`#lib/components/page`): `Root` is the centered `max-w-page` column (60rem from `--container-page` in `layout.css`), the same on every page. `Header` takes `divider` for a full-bleed rule when no `SectionNav` follows. Then `Title`, `Description` (repeat it for a meta line such as "Last checked"), `Actions` (the primary "Add …" or "Refresh"), the behavioural `SectionNav` (`loading` for skeletons), `TabList` / `Tab` (the same pill band for bits-ui tabs; `loading` + `skeletons` labels, `Tab` takes `count` and `tone`) and `ActionBar`. The band and pill classes live in `page/pill.ts`, so both bars stay identical. Full-bleed bands rely on `overflow-x-clip` on the layout column in `+layout.svelte`; keep it.
 - **`Section.*`** (`#lib/components/section`): `Root` is a titled card region; give it an `id` for `SectionNav`. `Title` labels the region through `createContext` and can hold badges. Then `Header`, `Description` (repeat it for meta lines), `Actions` (top-right on `sm+`, below on phones), `Toolbar` (bordered filter row), `Content` (`flush` for edge-to-edge rows) and `Footer` (bordered bottom row for totals and pagination).
-- **`Rows.*`** (`#lib/components/rows`): one markup that is a table while the card is at least 56rem wide (container query `@4xl`, because the sidebar takes a varying share of the screen) and bordered mini-cards below that.
+- **`Rows.*`** (`#lib/components/rows`): one markup that is a table while the card is at least 56rem wide (container query `@4xl`, so a card's own width decides, not the viewport) and bordered mini-cards below that.
   - Parts: `Root columns="<grid template>"`, `Header`/`Head`, `Row` (`inactive` dims it), `Cell` and `Empty`.
   - On mini-cards a `Cell variant="primary"` sits top-left, `actions` top-right, and `field` cells form a two-column grid under their `label` caption.
   - Loading uses `RowsSkeleton`. Every page list is `Rows.*`; don't build new pages on `ui/table`.
@@ -72,7 +73,7 @@ Compound parts are imported as `import * as X from '…/index.js'`.
 - All work in `web/` must follow [DESIGN.md](../docs/DESIGN.md) for both light and dark themes.
 - Theme tokens live in `web/src/routes/layout.css` as OKLCH custom properties (warm cream light mode `#fffefb`/`#f8f4f0`/`#201515`, warm espresso dark mode `#201515`/`#2a2320`/`#fffefb`, single `#ff4f00` CTA accent — never pure white, pure black, cool greys, or a second chromatic accent; the `success` / `warning` / `destructive` status hues are allowed only on status indicators, see DESIGN.md › Semantic).
 - Typography uses self-hosted `@fontsource-variable/mona-sans` (`font-sans`, `font-display`, sentence-case `font-display font-medium` for `<h1>`, uppercase tracked table headers).
-- Shapes use `12px` (`rounded-lg`/`rounded-xl`) for buttons/cards/modals and `6px` (`rounded-sm`) for inputs and sidebar rows.
+- Shapes use `12px` (`rounded-lg`/`rounded-xl`) for buttons/cards/modals and `6px` (`rounded-sm`) for inputs and small rows.
 - Light/dark/system mode is managed by `mode-watcher` (`ModeWatcher` in `web/src/routes/+layout.svelte`, `ThemeToggle` in `web/src/lib/components/theme-toggle.svelte`, pre-paint no-FOUC script in `web/src/app.html`).
 - Reuse semantic tokens (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`) and aligned `shadcn-svelte` primitives. Style empty and admin-only states with the dashed card container (`Empty.*`).
 

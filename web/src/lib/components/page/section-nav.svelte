@@ -5,14 +5,7 @@
 <script lang="ts">
 	import type { Attachment } from 'svelte/attachments';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
-	import { cn } from '#lib/utils.js';
-	import {
-		navBandClass,
-		navRowClass,
-		pillActiveClass,
-		pillBaseClass,
-		pillIdleClass
-	} from './pill.js';
+	import { navBandClass, navPillClass, navRowClass } from './pill.js';
 
 	let {
 		sections,
@@ -82,12 +75,7 @@
 					href={`#${s.id}`}
 					data-section={s.id}
 					aria-current={current === s.id ? 'true' : undefined}
-					class={cn(
-						'shrink-0 snap-start rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors',
-						current === s.id
-							? 'bg-muted text-foreground'
-							: 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-					)}
+					class={navPillClass(current === s.id)}
 				>
 					{s.label}
 				</a>

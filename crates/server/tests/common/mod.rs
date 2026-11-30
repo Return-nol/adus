@@ -84,6 +84,7 @@ pub fn app_state(
         git,
         http,
         queue,
+        doctor: Default::default(),
     }
 }
 

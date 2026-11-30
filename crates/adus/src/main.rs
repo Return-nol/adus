@@ -13,7 +13,7 @@ use adus_review::engine::{Engine, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VA
 use adus_review::workspace::{GitCliCloner, cleanup_orphaned_workspaces};
 use adus_server::{
     AppState,
-    doctor::{self, Report, Verdict},
+    doctor::{self, DoctorCache, Report, Verdict},
     router,
 };
 use clap::{Args, Parser, Subcommand, builder::FalseyValueParser};
@@ -125,6 +125,7 @@ async fn build_state(
         http,
         queue,
         chat,
+        doctor: DoctorCache::default(),
     })
 }
 
@@ -191,6 +192,26 @@ async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         STALE_SWEEP_EVERY,
         shutdown.clone(),
     ));
+    // Keep the doctor report warm so the dashboard never waits on every check. The first
+    // tick fires immediately, so the cache is filled at startup.
+    let doctor_state = state.clone();
+    let doctor_token = shutdown.clone();
+    tasks.spawn(async move {
+        let mut every = tokio::time::interval(doctor::REFRESH_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = doctor_token.cancelled() => break,
+                _ = every.tick() => {
+                    // A refresh can take many 15 s git-host calls; don't let it hold up shutdown.
+                    tokio::select! {
+                        () = doctor_token.cancelled() => break,
+                        _ = doctor_state.doctor.refresh(&doctor_state) => {}
+                    }
+                }
+            }
+        }
+    });
     let signal_token = shutdown.clone();
     tokio::spawn(async move {
         wait_for_signal().await;

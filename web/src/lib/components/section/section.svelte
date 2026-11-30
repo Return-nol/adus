@@ -23,7 +23,7 @@
 	role="region"
 	aria-labelledby={titleId}
 	class={cn(
-		'scroll-mt-20 gap-0 py-0 [--card-spacing:--spacing(4)] sm:[--card-spacing:--spacing(6)]',
+		'scroll-mt-anchor gap-0 py-0 [--card-spacing:--spacing(4)] sm:[--card-spacing:--spacing(6)]',
 		className
 	)}
 	{...restProps}

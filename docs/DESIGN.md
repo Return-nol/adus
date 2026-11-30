@@ -254,9 +254,9 @@ components:
     padding: "{spacing.xl}"
     item-divider: "{colors.mute}"
   ex-app-shell-row:
-    description: "Sidebar nav row inside the App Shell example. Active state uses brand primary as the indicator."
+    description: "Top-bar nav link inside the App Shell. Active state is a muted pill."
     backgroundColor: "{colors.canvas}"
-    activeIndicator: "{colors.primary}"
+    activeIndicator: "{colors.canvas-soft}"
     rounded: "{rounded.sm}"
     padding: "{spacing.md} {spacing.lg}"
   ex-data-table-cell:
@@ -470,6 +470,7 @@ The brand uses illustrative SVGs of zaps / workflows + product screenshots insid
 
 **`nav-bar`** — the sticky top nav.
 - Background `{colors.canvas}`, text `{colors.ink}`, padding `{spacing.md} {spacing.xl}`.
+- Dashboard: 56 px (`h-topbar`, `--spacing-topbar`), canvas at 90% with backdrop blur and a hairline bottom border. Left: the brand mark (white bathtub on an orange tile), a hairline divider, and pill links. Right: the admin health pill (a status indicator, so it may use the status hues), a ghost Admin Panel menu, and the avatar menu. Page-level sticky bands sit at `top-topbar`, and anchored sections scroll to `scroll-mt-anchor`.
 
 **`nav-link`** — link items inside nav.
 - Text `{colors.ink}`, set in `{typography.body-sm}`.
@@ -513,7 +514,7 @@ The brand uses illustrative SVGs of zaps / workflows + product screenshots insid
 **`ex-cart-drawer`** — Subscription summary — re-purposed for SaaS / B2B (line items per add-on, not literal cart).
 - Properties: `backgroundColor`, `rounded`, `padding`, `item-divider`
 
-**`ex-app-shell-row`** — Sidebar nav row inside the App Shell example. Active state uses brand primary as the indicator.
+**`ex-app-shell-row`** — Top-bar nav link inside the App Shell. Active state is a muted pill.
 - Properties: `backgroundColor`, `activeIndicator`, `rounded`, `padding`
 
 **`ex-data-table-cell`** — Default data-table th + td chrome. Header uses mono-caps eyebrow typography; body uses body-sm.
