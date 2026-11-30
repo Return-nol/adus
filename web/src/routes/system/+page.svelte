@@ -1,60 +1,74 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { ApiError } from '#lib/api.js';
+	import { loadHealth } from '#lib/health.svelte.js';
 	import { session } from '#lib/session.svelte.js';
+	import * as Page from '#lib/components/page/index.js';
+	import * as Section from '#lib/components/section/index.js';
+	import StatusPill from '#lib/components/status-pill.svelte';
+	import CheckGroup from '#lib/components/system/check-group.svelte';
+	import { groups, type Report } from '#lib/components/system/check.js';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Empty from '#lib/components/ui/empty/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import { cn } from '#lib/utils.js';
+	import RiAlertLine from 'remixicon-svelte/icons/alert-line';
 	import RiCheckLine from 'remixicon-svelte/icons/check-line';
 	import RiCloseCircleLine from 'remixicon-svelte/icons/close-circle-line';
-	import RiErrorWarningLine from 'remixicon-svelte/icons/error-warning-line';
-
-	type Status = 'ok' | 'warn' | 'fail';
-	type Verdict = 'ok' | 'degraded' | 'not_running';
-	type Check = { name: string; status: Status; impact: string | null; fix: string | null };
-	type Report = { verdict: Verdict; checks: Check[] };
-
-	// Semantic tokens only: ok = primary, degraded = outlined primary, not running = destructive.
-	const verdictMeta: Record<Verdict, { label: string; hint: string; class: string }> = {
-		ok: {
-			label: 'Reviews: OK',
-			hint: 'Everything needed to review pull requests is working.',
-			class: 'border-transparent bg-primary text-primary-foreground'
-		},
-		degraded: {
-			label: 'Reviews: Degraded',
-			hint: 'Reviews run, but some repositories or connections have a problem.',
-			class: 'border-primary bg-secondary text-foreground'
-		},
-		not_running: {
-			label: 'Reviews: Not running',
-			hint: 'No review can run until the failed checks below are fixed.',
-			class: 'border-transparent bg-destructive/10 text-destructive dark:bg-destructive/15'
-		}
-	};
-	const statusClass: Record<Status, string> = {
-		ok: 'text-primary',
-		warn: 'text-foreground',
-		fail: 'text-destructive'
-	};
-	const statusLabel: Record<Status, string> = { ok: 'OK', warn: 'Warning', fail: 'Failed' };
-	const order: Record<Status, number> = { fail: 0, warn: 1, ok: 2 };
+	import RiRefreshLine from 'remixicon-svelte/icons/refresh-line';
 
 	const isAdmin = $derived(session.user?.role === 'admin');
-	let report = $state<Report | null>(null);
+	// The report is only ever replaced, never mutated: `$state.raw` skips the proxy.
+	let report = $state.raw<Report | null>(null);
 	let busy = $state(false);
 	let loadError = $state(false);
 
-	// Fail first, then warnings, then healthy checks; the server order is kept within a status.
-	const checks = $derived(
-		report ? [...report.checks].sort((a, b) => order[a.status] - order[b.status]) : []
-	);
+	const counts = $derived({
+		ok: report?.checks.filter((c) => c.status === 'ok').length ?? 0,
+		warn: report?.checks.filter((c) => c.status === 'warn').length ?? 0,
+		fail: report?.checks.filter((c) => c.status === 'fail').length ?? 0
+	});
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-	async function run() {
+	// The verdict says whether reviews run; warnings (a dead-letter backlog, missing git) don't
+	// change it but still deserve attention, so they tint an otherwise healthy summary.
+	const summary = $derived.by(() => {
+		if (!report) return null;
+		if (report.verdict === 'not_running')
+			return {
+				tone: 'danger' as const,
+				title: 'Reviews not running',
+				hint: 'No review can run until the failed checks below are fixed.'
+			};
+		if (report.verdict === 'degraded')
+			return {
+				tone: 'warning' as const,
+				title: `Degraded · ${plural(counts.fail, 'failure')}`,
+				hint: 'Reviews run, but some repositories or connections have a problem.'
+			};
+		if (counts.warn > 0)
+			return {
+				tone: 'warning' as const,
+				title: `Operational · ${plural(counts.warn, 'warning')}`,
+				hint: 'The review pipeline works, but the warnings below need attention.'
+			};
+		return {
+			tone: 'success' as const,
+			title: 'All systems operational',
+			hint: 'Everything needed to review pull requests is working.'
+		};
+	});
+
+	const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+	const checkedAt = $derived(report ? new Date(report.checked_at) : null);
+
+	// The first load shows the server's cached report; "Run again" re-runs every check.
+	async function run(fresh: boolean) {
 		busy = true;
 		try {
-			report = await api<Report>('GET', '/admin/doctor');
+			report = await loadHealth(fresh);
 			loadError = false;
 		} catch (e) {
 			loadError = report === null;
@@ -65,96 +79,138 @@
 	}
 
 	onMount(() => {
-		if (isAdmin) run();
+		if (isAdmin) run(false);
 	});
 </script>
 
-<div class="mb-6 flex flex-wrap items-center justify-between gap-3">
-	<h1 class="font-display text-3xl font-medium tracking-[0.01em] text-foreground">System status</h1>
-	{#if isAdmin}
-		<Button variant="outline" disabled={busy} onclick={run}>
-			{busy ? 'Checking…' : 'Run again'}
-		</Button>
-	{/if}
-</div>
+<Page.Root>
+	<Page.Header divider>
+		<Page.Title>System status</Page.Title>
+		<Page.Description>
+			Verify infrastructure, queue workers, AI provider keys, and repository webhooks.
+		</Page.Description>
+		{#if isAdmin && checkedAt && summary}
+			<Page.Description class="flex items-center gap-1.5 text-xs">
+				<span
+					class={cn(
+						'size-1.5 rounded-full',
+						summary.tone === 'success' && 'bg-success',
+						summary.tone === 'warning' && 'bg-warning',
+						summary.tone === 'danger' && 'bg-destructive'
+					)}
+					aria-hidden="true"
+				></span>
+				Last checked <time datetime={checkedAt.toISOString()}>{time.format(checkedAt)}</time>
+			</Page.Description>
+		{/if}
+		{#if isAdmin}
+			<Page.Actions>
+				<Button variant="outline" disabled={busy} onclick={() => run(true)}>
+					<RiRefreshLine class={cn(busy && 'animate-spin')} />
+					{busy ? 'Checking…' : 'Run again'}
+				</Button>
+			</Page.Actions>
+		{/if}
+	</Page.Header>
 
-{#if !isAdmin}
-	<div
-		class="rounded-xl border border-dashed border-border bg-card px-8 py-12 text-center text-sm text-muted-foreground"
-	>
-		Only admins can see the system status.
-	</div>
-{:else if loadError}
-	<div
-		class="rounded-xl border border-dashed border-border bg-card px-8 py-12 text-center text-sm text-muted-foreground"
-	>
-		Could not run the checks.
-		<Button variant="outline" size="sm" class="ml-2" disabled={busy} onclick={run}>Retry</Button>
-	</div>
-{:else if !report}
-	<div aria-busy="true">
-		<span class="sr-only" role="status">Running checks…</span>
-		<Card.Root class="mb-6">
-			<Card.Content class="flex flex-wrap items-center gap-4">
-				<Skeleton class="h-12 w-64 rounded-full" />
-				<Skeleton class="h-4 w-80" />
-			</Card.Content>
-		</Card.Root>
-		<Card.Root>
-			<Card.Content class="divide-y divide-border p-0">
-				{#each ['w-40', 'w-32', 'w-48', 'w-24', 'w-36'] as w, i (i)}
-					<div class="flex items-center gap-3 px-6 py-4">
-						<Skeleton class="size-5 shrink-0 rounded-full" />
-						<Skeleton class={`h-4 ${w}`} />
-					</div>
-				{/each}
-			</Card.Content>
-		</Card.Root>
-	</div>
-{:else}
-	{@const meta = verdictMeta[report.verdict]}
-	<Card.Root class="mb-6">
-		<Card.Content class="flex flex-wrap items-center gap-4">
-			<span
-				class={`inline-flex items-center rounded-full border px-5 py-2 font-display text-2xl font-medium ${meta.class}`}
+	{#if !isAdmin}
+		<Empty.Root>
+			<Empty.Description>Only admins can see the system status.</Empty.Description>
+		</Empty.Root>
+	{:else if loadError}
+		<Empty.Root>
+			<Empty.Header>
+				<Empty.Title>Could not run the checks</Empty.Title>
+				<Empty.Description>Check that the server is running, then try again.</Empty.Description>
+			</Empty.Header>
+			<Empty.Content>
+				<Button variant="outline" size="sm" disabled={busy} onclick={() => run(false)}>
+					Retry
+				</Button>
+			</Empty.Content>
+		</Empty.Root>
+	{:else if !report || !summary}
+		<div class="grid grid-cols-1 gap-6" aria-busy="true">
+			<span class="sr-only" role="status">Running checks…</span>
+			<div class="flex items-start gap-3.5 rounded-xl border border-border bg-card p-5 sm:px-6">
+				<Skeleton class="size-10 shrink-0 rounded-xl" />
+				<div class="grid flex-1 gap-2">
+					<Skeleton class="h-5 w-56" />
+					<Skeleton class="h-4 w-full max-w-96" />
+				</div>
+			</div>
+			{#each groups as g (g.id)}
+				<Section.Root aria-hidden="true">
+					<Section.Header class="gap-y-2">
+						<Skeleton class="h-5 w-44" />
+						<Skeleton class="h-4 w-full max-w-96" />
+					</Section.Header>
+					<Section.Content flush class="divide-y divide-border/80">
+						{#each { length: 3 } as _, i (i)}
+							<div class="flex items-center justify-between px-(--card-spacing) py-4">
+								<Skeleton class="h-4 w-32" />
+								<Skeleton class="size-5 rounded-full" />
+							</div>
+						{/each}
+					</Section.Content>
+				</Section.Root>
+			{/each}
+		</div>
+	{:else}
+		<div class="grid grid-cols-1 gap-6">
+			<!-- Overall health: the verdict plus how many checks passed, warned and failed. -->
+			<section
+				aria-label="Overall health"
+				class={cn(
+					'flex flex-col gap-4 rounded-xl border p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6',
+					summary.tone === 'success' && 'border-border bg-card',
+					summary.tone === 'warning' && 'border-warning/35 bg-warning/5 dark:bg-warning/8',
+					summary.tone === 'danger' && 'border-destructive/35 bg-destructive/5'
+				)}
 			>
-				{meta.label}
-			</span>
-			<p class="text-sm text-muted-foreground">{meta.hint}</p>
-		</Card.Content>
-	</Card.Root>
-
-	<Card.Root>
-		<Card.Content class="divide-y divide-border p-0">
-			<!-- Names are not unique (two connections can share a name), and the list is replaced wholesale. -->
-			{#each checks as check, i (i)}
-				<div class="flex gap-3 px-6 py-4">
-					<span class={`mt-0.5 shrink-0 ${statusClass[check.status]}`}>
-						{#if check.status === 'ok'}
-							<RiCheckLine class="size-5" aria-label={statusLabel.ok} />
-						{:else if check.status === 'warn'}
-							<RiErrorWarningLine class="size-5" aria-label={statusLabel.warn} />
+				<div class="flex min-w-0 items-start gap-3.5">
+					<span
+						class={cn(
+							'mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-xl border',
+							summary.tone === 'success' && 'border-success/25 bg-success/12 text-success',
+							summary.tone === 'warning' && 'border-warning/30 bg-warning/15 text-warning',
+							summary.tone === 'danger' &&
+								'border-destructive/30 bg-destructive/10 text-destructive'
+						)}
+						aria-hidden="true"
+					>
+						{#if summary.tone === 'success'}
+							<RiCheckLine class="size-5" />
+						{:else if summary.tone === 'warning'}
+							<RiAlertLine class="size-5" />
 						{:else}
-							<RiCloseCircleLine class="size-5" aria-label={statusLabel.fail} />
+							<RiCloseCircleLine class="size-5" />
 						{/if}
 					</span>
-					<div class="min-w-0">
-						<p class="font-medium text-foreground">{check.name}</p>
-						{#if check.impact}
-							<p class="mt-1 text-sm text-muted-foreground">
-								<span class="font-medium text-foreground">Impact:</span>
-								{check.impact}
-							</p>
-						{/if}
-						{#if check.fix}
-							<p class="mt-1 text-sm text-muted-foreground">
-								<span class="font-medium text-foreground">Fix:</span>
-								{check.fix}
-							</p>
-						{/if}
+					<div class="min-w-0" aria-live="polite">
+						<h2 class="text-lg font-semibold tracking-tight text-foreground">
+							{busy ? 'Running diagnostics…' : summary.title}
+						</h2>
+						<p class="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{summary.hint}</p>
 					</div>
 				</div>
+				<div class="flex shrink-0 flex-wrap items-center gap-2">
+					<StatusPill tone={counts.ok > 0 ? 'success' : 'neutral'}>{counts.ok} passed</StatusPill>
+					<StatusPill tone={counts.warn > 0 ? 'warning' : 'neutral'}>
+						{plural(counts.warn, 'warning')}
+					</StatusPill>
+					<StatusPill tone={counts.fail > 0 ? 'danger' : 'neutral'}>
+						{counts.fail} failed
+					</StatusPill>
+				</div>
+			</section>
+
+			{#each groups as g (g.id)}
+				{@const checks = report.checks.filter((c) => c.group === g.id)}
+				{#if checks.length > 0}
+					<CheckGroup title={g.title} description={g.description} {checks} {busy} />
+				{/if}
 			{/each}
-		</Card.Content>
-	</Card.Root>
-{/if}
+		</div>
+	{/if}
+</Page.Root>

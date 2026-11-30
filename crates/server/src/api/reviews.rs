@@ -23,6 +23,8 @@ pub fn routes() -> Router<AppState> {
 struct ListQuery {
     repository_id: Option<Uuid>,
     status: Option<ReviewStatus>,
+    /// `true` = buang review `skipped`.
+    hide_skipped: Option<bool>,
     page: Option<i64>,
     per_page: Option<i64>,
 }
@@ -31,6 +33,8 @@ struct ListQuery {
 struct ReviewPage {
     items: Vec<ReviewJson>,
     total: i64,
+    /// Review `skipped` untuk filter repo saat ini (abaikan `status` dan `hide_skipped`).
+    skipped: i64,
 }
 
 #[derive(Serialize)]
@@ -126,10 +130,13 @@ async fn list(
     let filter = HistoryFilter {
         repository_id: q.repository_id,
         status: q.status,
+        hide_skipped: q.hide_skipped.unwrap_or(false),
     };
     let (rows, total) = reviews::history(&state.db, &filter, page, per_page).await?;
+    let skipped = reviews::skipped_count(&state.db, q.repository_id).await?;
     Ok(Json(ReviewPage {
         items: rows.into_iter().map(ReviewJson::from).collect(),
         total,
+        skipped,
     }))
 }

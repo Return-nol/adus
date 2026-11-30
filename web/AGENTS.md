@@ -14,15 +14,68 @@ Binding visual spec: [DESIGN.md](../docs/DESIGN.md) · Functional spec: [docs/SP
   - Destructive actions use an alert-dialog; notices use Sonner toasts (do not re-enable `richColors`).
   - Role `user` sees pages read-only with admin controls hidden or disabled via `session.user.role` (except Rules/Memory management and Profile).
   - Never reconstruct repository `display_name` in the frontend; always display the server-provided `display_name`.
+- **Runes:** Keep API responses that are only reassigned in `$state.raw`; compute with `$derived`, not `$effect`; observe the DOM (IntersectionObserver, scroll sync) with `{@attach}` or event handlers, not effects; key `{#each}` by a unique value, never the index. Validate touched components with `npx @sveltejs/mcp svelte-autofixer <file>`.
+
+## Building a Dashboard Page
+
+Every page uses the same parts so headers, cards and widths line up. Workflow for a new or reworked page:
+
+1. **Pick the shape** below that matches the data and copy its reference page.
+2. **Compose it from the parts** (next subsection); add a shared part only when a second page needs it, following the shadcn-svelte part conventions (`WithElementRef`, bindable `ref`, `data-slot`, `cn`, rest props).
+3. **Ship the skeleton** (see Loading States) in the same change, using the same parts.
+4. **Use the status hues only for status** (DESIGN.md › Semantic); everything else stays orange / neutral.
+5. **Sync** `docs/SPEC.md` (behaviour) and this section (new parts or shapes).
+
+### Page shapes
+
+| Shape          | Use for                                       | Reference                                    |
+| -------------- | --------------------------------------------- | -------------------------------------------- |
+| Long form      | Settings edited and saved together            | `routes/settings`                            |
+| Resource cards | One card per resource, each with its own rows | `routes/repositories`, `routes/ai-providers` |
+| Single list    | One filterable (optionally paged) list        | `routes/reviews`, `routes/users`             |
+| Status report  | A summary plus grouped checks                 | `routes/system`                              |
+| Tabbed lists   | Several related lists under one scope         | `routes/rules`                               |
+| Usage report   | Totals, a chart and a breakdown over a range  | `routes/usage`                               |
+| Personal forms | A few small forms saved one at a time         | `routes/profile`                             |
+
+- **Long form:** `Page.SectionNav` (sticky, horizontally scrollable pill bar; active pill `bg-muted`) above one `Section` per group with an `id`. Field grids are one column below `lg` and two at `lg+`; label rows show the allowed range in muted mono on the right; number inputs use `NumberField` (unit suffix inside). The form ends with `Page.ActionBar`, its only Save: sticky bottom, card chrome and shadow, ghost Discard and primary Save disabled with "All changes saved" while clean, a pulsing orange dot and orange-tinted border while dirty. No form library: one typed form object in `$state` plus the last saved server value, `dirty` derived from both, a plain `validate(form)` returning per-field errors (shown after the first submit, `novalidate` on the `<form>`), server error codes mapped onto the same object, and section components taking `bind:form` (model: `#lib/components/settings/form.ts`).
+- **Resource cards:** one `Section` per resource, as its own component when it keeps filter state (`repositories/connection-card.svelte`, `ai-providers/provider-card.svelte`). The header has the title (`text-lg`) with badges inline, a meta line or `MetaChip`s, and on the right one outline action plus a ⋯ `DropdownMenu` for the rest (destructive item last, after a separator). Then a `Section.Toolbar` (`SearchInput` + `SegmentedControl` with counts + "Showing X of Y", or an uppercase eyebrow + small "Add …" button) and `Section.Content flush` with `Rows.*`. Row destructive actions are ghost icon buttons that tint destructive on hover; a blocking problem in a card uses the destructive `Alert`.
+- **Single list:** one `Section` with an `sr-only` `Section.Title`; the toolbar holds the filters and the summary; `Rows.*` inside; a `Section.Footer` pager (range + Page X of Y + Prev / Next) when the API pages. Filters that must cross pages belong on the server (Reviews' `hide_skipped`). A row that opens details gets `cursor-pointer`, a real button on its name for keyboard users, and opens a right-hand `Sheet` (`sm:max-w-md`) with an outcome banner, a bordered definition list and stat tiles; links and buttons inside the row keep their own action.
+- **Status report:** a summary card tinted by the worst state (status icon tile, title, hint, passed / warning / failed `StatusPill`s) above one `Section` per group. Healthy rows are label-left, detail plus status icon right; repeated healthy items collapse into one "N / M" row with a Show all list. Problems are tinted blocks with an "Action needed" / "Failed" pill, Impact and Fix lines, commands as `CopyCode` chips, and a "Go to …" link to the page that fixes them.
+- **Tabbed lists:** `Page.Header` without `divider` (the tab band draws the rule), then `Tabs.Root` (`ui/tabs`) holding `Page.TabList` with one `Page.Tab` per list (`count`, `tone="warning"` for a queue that needs attention) and one `Tabs.Content` per tab. A header-level filter that scopes every tab (Review Rules' Scope picker) sits in `Page.Actions`. Each tab is a Single list `Section`; prose items that don't fit columns (memories) are divided rows with their actions on the right (`rules/memory-item.svelte`). Load data once per scope and filter client-side so the tab and filter counts stay right.
+- **Usage report:** the range picker (outline button + `Popover` with quick presets beside the `RangeCalendar`) and an icon Refresh in `Page.Actions`; a row of `StatTile size="lg"` totals (compact value, exact figure in `title`, a hint line); a `Section` with the chart (legend in `Section.Actions`, dashed placeholder when the range is empty); then a Single list `Section` whose toolbar switches the dimension with `SegmentedControl`, rows with a `bg-primary` share meter and right-aligned mono figures, and a `Section.Footer` total. Reloads dim the affected section instead of showing the skeleton again.
+- **Personal forms:** `Page.Header divider` carrying the identity (avatar, title with role badge, email; a status pill in `Page.Actions`), then one `profile/split-row.svelte` per form: title and explanation in the left third, a `profile/form-card.svelte` on the right with a muted footer holding the state hint and the form's own submit. Submit stays disabled until the form changed and passes its live checks; server error codes land on the matching field. Use this instead of Long form when each form saves on its own.
+- **Signed-out pages** (`routes/login`, `routes/setup`): wrap the form in `auth-shell.svelte` (title, description, optional `note` snippet); it owns the backdrop and brand lockup, so the page holds only the form. Password inputs use the shared `password-field.svelte`, and new-password forms show `password-checks.svelte` for their live requirements.
+
+### Parts
+
+Compound parts are imported as `import * as X from '…/index.js'`.
+
+- **App shell:** `top-bar.svelte` (sticky navigation, `h-topbar`) and `brand-mark.svelte` (the logo tile; use it, never an emoji). The admin health pill reads `#lib/health.svelte.js` (`loadHealth(fresh)`, `verdictPill`), which System status shares. Height tokens in `layout.css`: `--spacing-topbar` (bar) and `--spacing-anchor` (bar + pill band); anything sticky below the bar uses `top-topbar`, and anchor targets use `scroll-mt-anchor`. Top-bar links reuse `navPillClass` from `page/pill.ts`.
+- **`Page.*`** (`#lib/components/page`): `Root` is the centered `max-w-page` column (60rem from `--container-page` in `layout.css`), the same on every page. `Header` takes `divider` for a full-bleed rule when no `SectionNav` follows. Then `Title`, `Description` (repeat it for a meta line such as "Last checked"), `Actions` (the primary "Add …" or "Refresh"), the behavioural `SectionNav` (`loading` for skeletons), `TabList` / `Tab` (the same pill band for bits-ui tabs; `loading` + `skeletons` labels, `Tab` takes `count` and `tone`) and `ActionBar`. The band and pill classes live in `page/pill.ts`, so both bars stay identical. Full-bleed bands rely on `overflow-x-clip` on the layout column in `+layout.svelte`; keep it.
+- **`Section.*`** (`#lib/components/section`): `Root` is a titled card region; give it an `id` for `SectionNav`. `Title` labels the region through `createContext` and can hold badges. Then `Header`, `Description` (repeat it for meta lines), `Actions` (top-right on `sm+`, below on phones), `Toolbar` (bordered filter row), `Content` (`flush` for edge-to-edge rows) and `Footer` (bordered bottom row for totals and pagination).
+- **`Rows.*`** (`#lib/components/rows`): one markup that is a table while the card is at least 56rem wide (container query `@4xl`, so a card's own width decides, not the viewport) and bordered mini-cards below that.
+  - Parts: `Root columns="<grid template>"`, `Header`/`Head`, `Row` (`inactive` dims it), `Cell` and `Empty`.
+  - On mini-cards a `Cell variant="primary"` sits top-left, `actions` top-right, and `field` cells form a two-column grid under their `label` caption.
+  - Loading uses `RowsSkeleton`. Every page list is `Rows.*`; don't build new pages on `ui/table`.
+- **Shared bits:**
+  - `StatusPill` (`tone`, `pulse`) and `MetaChip` (bordered chip, muted label, mono value).
+  - `StatTile` (`label`, formatted `value`, `size` `sm` in sheets / `lg` in a page summary, hint as `children`).
+  - `RepoName`: the server `display_name`, never rebuilt from parts, with the namespace muted.
+  - `CopyCode`: an inline command with a Copy button.
+  - `SegmentedControl` (`bind:value`; `options` with optional `count` / `icon`) and `SearchInput`.
+  - `NumberField`.
+  - `Empty.*` (`#lib/components/ui/empty`, the dashed card) for empty, admin-only and load-error states.
+- **Inline `code` gotcha:** `layout.css` styles every inline `<code>` as a muted chip. Reset it (`bg-transparent p-0 rounded-none text-[length:inherit]`) when the code sits inside another chip. Keep inline elements whose whitespace matters on one line, because Prettier wraps long lines and adds visible spaces; move long class strings into a constant to keep them short.
 
 ## Visual Design & Theming (`DESIGN.md`)
 
 - All work in `web/` must follow [DESIGN.md](../docs/DESIGN.md) for both light and dark themes.
-- Theme tokens live in `web/src/routes/layout.css` as OKLCH custom properties (warm cream light mode `#fffefb`/`#f8f4f0`/`#201515`, warm espresso dark mode `#201515`/`#2a2320`/`#fffefb`, single `#ff4f00` CTA accent — never pure white, pure black, cool greys, or a second chromatic accent).
+- Theme tokens live in `web/src/routes/layout.css` as OKLCH custom properties (warm cream light mode `#fffefb`/`#f8f4f0`/`#201515`, warm espresso dark mode `#201515`/`#2a2320`/`#fffefb`, single `#ff4f00` CTA accent — never pure white, pure black, cool greys, or a second chromatic accent; the `success` / `warning` / `destructive` status hues are allowed only on status indicators, see DESIGN.md › Semantic).
 - Typography uses self-hosted `@fontsource-variable/mona-sans` (`font-sans`, `font-display`, sentence-case `font-display font-medium` for `<h1>`, uppercase tracked table headers).
-- Shapes use `12px` (`rounded-lg`/`rounded-xl`) for buttons/cards/modals and `6px` (`rounded-sm`) for inputs and sidebar rows.
+- Shapes use `12px` (`rounded-lg`/`rounded-xl`) for buttons/cards/modals and `6px` (`rounded-sm`) for inputs and small rows.
 - Light/dark/system mode is managed by `mode-watcher` (`ModeWatcher` in `web/src/routes/+layout.svelte`, `ThemeToggle` in `web/src/lib/components/theme-toggle.svelte`, pre-paint no-FOUC script in `web/src/app.html`).
-- Reuse semantic tokens (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`) and aligned `shadcn-svelte` primitives. Style empty and admin-only states with the dashed card container.
+- Reuse semantic tokens (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`) and aligned `shadcn-svelte` primitives. Style empty and admin-only states with the dashed card container (`Empty.*`).
 
 ## Loading States (Skeletons)
 
@@ -32,7 +85,7 @@ Every data-fetching page shows a skeleton until its first load finishes — neve
 2. **Branch order:** `{#if loadError}` → `{:else if !loaded}` skeleton → `{:else if items.length === 0}` dashed empty state → real content.
 3. **Reloads:** Pages scoped by a filter reset `loaded = false` when the filter changes (Review Rules, Reviews). Background polling and post-mutation reloads keep current rows. Token Usage shows the skeleton only on first load.
 4. **Buttons:** Primary header actions ("Add …") use `disabled={!loaded}`. Row actions render only after data loads.
-5. **Tables:** Use `#lib/components/table-skeleton.svelte` (`headers` = real column labels, `right` = right-aligned columns, `card` = matches `Card` wrapper).
+5. **Lists & tables:** `Rows.*` lists use `#lib/components/rows-skeleton.svelte` (same `columns` and `headers`; `actions` names the top-right column).
 6. **Other layouts:** Cards, forms, and charts use `Skeleton` from `#lib/components/ui/skeleton` matching the real card/header/badge/button geometry.
 7. **Sync & new pages:** Updating a page's layout (columns, headers, card actions, form fields, nesting) must update its skeleton in the same change. Every new data page ships with a skeleton.
 8. **Manual check:** Temporarily make `api()` in `web/src/lib/api.ts` return `new Promise(() => {})` for GETs outside `/auth/` (never commit).

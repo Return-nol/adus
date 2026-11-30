@@ -20,6 +20,12 @@ export const session = $state<{ user: User | null; ready: boolean; error: boolea
 	error: false
 });
 
+/** Pages reachable while signed out. */
+export const PUBLIC_PATHS = ['/login', '/setup'];
+
+/** Where a signed-in user lands. */
+export const HOME_PATH = '/reviews';
+
 // Bumped by every session change so a slower, older `loadSession` cannot overwrite a newer result.
 let generation = 0;
 
@@ -49,12 +55,16 @@ export async function loadSession(): Promise<void> {
 		const user = await api<User>('GET', '/auth/me', undefined, { redirectOn401: false });
 		if (mine !== generation) return;
 		session.user = user;
+		session.ready = true;
+		// Already signed in: the login and setup pages have nothing to offer.
+		if (PUBLIC_PATHS.includes(location.pathname)) await goto(HOME_PATH, { replace: true });
+		return;
 	} catch (e) {
 		if (mine !== generation) return;
 		if (e instanceof ApiError && e.status === 401) {
 			session.user = null;
 			// Public pages (/login, /setup) stay where they are.
-			if (!['/login', '/setup'].includes(location.pathname)) await goto('/login');
+			if (!PUBLIC_PATHS.includes(location.pathname)) await goto('/login');
 		} else {
 			session.error = true;
 		}

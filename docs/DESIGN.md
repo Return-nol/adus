@@ -254,9 +254,9 @@ components:
     padding: "{spacing.xl}"
     item-divider: "{colors.mute}"
   ex-app-shell-row:
-    description: "Sidebar nav row inside the App Shell example. Active state uses brand primary as the indicator."
+    description: "Top-bar nav link inside the App Shell. Active state is a muted pill."
     backgroundColor: "{colors.canvas}"
-    activeIndicator: "{colors.primary}"
+    activeIndicator: "{colors.canvas-soft}"
     rounded: "{rounded.sm}"
     padding: "{spacing.md} {spacing.lg}"
   ex-data-table-cell:
@@ -326,7 +326,20 @@ Cards are universally `{rounded.md}` 12 px. Buttons share the same 12 px radius 
 - **Mute** (`{colors.mute}` — `#c5c0b1`): Lowest-priority text — fine print, low-emphasis captions.
 
 ### Semantic
-The brand doesn't surface a separate semantic palette on its marketing pages. Status / validation cues borrow from the ink + orange hierarchy.
+
+The marketing brand has no semantic palette, but the dashboard needs status to read at a glance. Status is the **one exception** to the single-accent rule. Three hues are reserved for status indicators: pills and dots, outcome banners (e.g. a review's "Review completed" / "Review failed" panel), the cooldown text that belongs to a status, and error messages:
+
+| Token           | Light                                           | Dark                                     | Use                                                                |
+| --------------- | ----------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------ |
+| `--success`     | `oklch(0.5 0.11 152)` #2e7a4f warm forest green | `oklch(0.78 0.12 152)` #7fcf9c soft sage | healthy: Connected, Valid                                          |
+| `--warning`     | `oklch(0.58 0.13 68)` #a8630c warm amber-brown  | `oklch(0.82 0.12 78)` #f0bf6a soft amber | degraded or unconfirmed: Unverified, Rate limited, active cooldown |
+| `--destructive` | #c8281c warm crimson                            | #ff7b6b warm coral                       | failing: Invalid, errors, destructive actions                      |
+
+Pills use the hue as text and dot on a 12–15% tint of itself (`bg-success/12 text-success`). Never use `success` or `warning` for buttons, links, focus rings, highlights or decoration, where orange stays the only accent. Validation errors keep `destructive`.
+
+- **Status tones** (`StatusPill`): `success` for healthy states (Connected, Valid, Done), `warning` for degraded or unconfirmed ones (Unverified, Rate limited, active cooldown), `danger` for failing ones (Invalid, Failed), and `neutral` (muted) for states with no health meaning (Queued, Skipped). A running state pulses its dot.
+- **Tinted surfaces:** a status banner or problem block uses its hue at 5–10% fill with a 25–35% border (`bg-warning/5 border-warning/35`). An all-healthy summary stays a plain card, so green never floods the page.
+- **Non-status highlights stay orange** (`bg-primary/10 text-primary`): a matched "Ignored" pattern, an Admin role badge, the Default provider badge, a select holding a non-default override (orange dot plus `border-primary/40`), and the unsaved-changes dot.
 
 ## Typography
 
@@ -457,6 +470,7 @@ The brand uses illustrative SVGs of zaps / workflows + product screenshots insid
 
 **`nav-bar`** — the sticky top nav.
 - Background `{colors.canvas}`, text `{colors.ink}`, padding `{spacing.md} {spacing.xl}`.
+- Dashboard: 56 px (`h-topbar`, `--spacing-topbar`), canvas at 90% with backdrop blur and a hairline bottom border. Left: the brand mark (white bathtub on an orange tile), a hairline divider, and pill links. Right: the admin health pill (a status indicator, so it may use the status hues), a ghost Admin Panel menu, and the avatar menu. Page-level sticky bands sit at `top-topbar`, and anchored sections scroll to `scroll-mt-anchor`.
 
 **`nav-link`** — link items inside nav.
 - Text `{colors.ink}`, set in `{typography.body-sm}`.
@@ -500,7 +514,7 @@ The brand uses illustrative SVGs of zaps / workflows + product screenshots insid
 **`ex-cart-drawer`** — Subscription summary — re-purposed for SaaS / B2B (line items per add-on, not literal cart).
 - Properties: `backgroundColor`, `rounded`, `padding`, `item-divider`
 
-**`ex-app-shell-row`** — Sidebar nav row inside the App Shell example. Active state uses brand primary as the indicator.
+**`ex-app-shell-row`** — Top-bar nav link inside the App Shell. Active state is a muted pill.
 - Properties: `backgroundColor`, `activeIndicator`, `rounded`, `padding`
 
 **`ex-data-table-cell`** — Default data-table th + td chrome. Header uses mono-caps eyebrow typography; body uses body-sm.
@@ -519,6 +533,10 @@ The brand uses illustrative SVGs of zaps / workflows + product screenshots insid
 - Properties: `backgroundColor`, `rounded`, `padding`, `typography`
 
 
+### Dashboard pages
+
+How dashboard pages are assembled (page shapes, layout parts, list and form patterns) lives in [web/AGENTS.md](../web/AGENTS.md) under "Building a dashboard page". This file keeps only the visual rules those patterns follow: the tokens above, the status hues in Semantic, and the shapes below.
+
 ## Do's and Don'ts
 
 ### Do
@@ -533,5 +551,5 @@ The brand uses illustrative SVGs of zaps / workflows + product screenshots insid
 - Don't replace cream canvas with pure white. The warmth is the brand.
 - Don't use pure black ink. The coffee-warmth in `#201515` carries through every text color.
 - Don't render CTAs as pills. The brand's button is 12 px rounded rectangle.
-- Don't introduce a second chromatic accent. Orange + cream + coffee is the entire palette.
+- Don't introduce a second chromatic accent. Orange + cream + coffee is the entire palette; the only exception is the status hues (`success` / `warning` / `destructive`), which are confined to status indicators (see Semantic).
 - Don't substitute Degular Display with a cool geometric sans (e.g., generic Helvetica) — the brand's display face has warm proportions that the substitute doesn't capture.

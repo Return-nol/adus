@@ -208,9 +208,11 @@ pub struct HistoryRow {
 pub struct HistoryFilter {
     pub repository_id: Option<Uuid>,
     pub status: Option<ReviewStatus>,
+    /// Buang review berstatus `skipped` (toggle "Hide skipped" di dashboard).
+    pub hide_skipped: bool,
 }
 
-const HISTORY_WHERE: &str = "WHERE ($1::uuid IS NULL OR r.repository_id = $1) AND ($2::review_status IS NULL OR r.status = $2)";
+const HISTORY_WHERE: &str = "WHERE ($1::uuid IS NULL OR r.repository_id = $1) AND ($2::review_status IS NULL OR r.status = $2) AND (NOT $3 OR r.status <> 'skipped')";
 
 /// Satu halaman riwayat (terbaru dulu: `started_at`, atau `created_at` jika belum mulai) dan jumlah
 /// total baris.
@@ -237,11 +239,12 @@ pub async fn history(
              FROM llm_usage WHERE review_id = r.id \
          ) u ON true \
          {HISTORY_WHERE} \
-         ORDER BY COALESCE(r.started_at, r.created_at) DESC, r.id DESC LIMIT $3 OFFSET $4",
+         ORDER BY COALESCE(r.started_at, r.created_at) DESC, r.id DESC LIMIT $4 OFFSET $5",
         display_name = repositories::display_name_sql("p"),
     ))
     .bind(filter.repository_id)
     .bind(filter.status)
+    .bind(filter.hide_skipped)
     .bind(per_page)
     .bind((page.max(1) - 1) * per_page)
     .fetch_all(pool)
@@ -249,9 +252,21 @@ pub async fn history(
     let total = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM reviews r {HISTORY_WHERE}"))
         .bind(filter.repository_id)
         .bind(filter.status)
+        .bind(filter.hide_skipped)
         .fetch_one(pool)
         .await?;
     Ok((rows, total))
+}
+
+/// Jumlah review `skipped` (opsional per repo), untuk badge toggle "Hide skipped".
+pub async fn skipped_count(pool: &PgPool, repository_id: Option<Uuid>) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reviews WHERE status = 'skipped' \
+         AND ($1::uuid IS NULL OR repository_id = $1)",
+    )
+    .bind(repository_id)
+    .fetch_one(pool)
+    .await
 }
 
 #[cfg(test)]

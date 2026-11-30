@@ -4,18 +4,18 @@
 	import { page } from '$app/state';
 	import { ModeWatcher } from 'mode-watcher';
 	import favicon from '#lib/assets/favicon.svg';
-	import AppSidebar from '#lib/components/app-sidebar.svelte';
+	import BrandMark from '#lib/components/brand-mark.svelte';
 	import ThemeToggle from '#lib/components/theme-toggle.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import * as Sidebar from '#lib/components/ui/sidebar/index.js';
+	import TopBar from '#lib/components/top-bar.svelte';
 	import { Toaster } from '#lib/components/ui/sonner/index.js';
-	import { loadSession, session } from '#lib/session.svelte.js';
+	import { loadSession, PUBLIC_PATHS, session } from '#lib/session.svelte.js';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
-	// Pages shown without the sidebar.
-	const isPublic = $derived(['/login', '/setup'].includes(page.url.pathname));
+	// Pages shown without the top bar.
+	const isPublic = $derived(PUBLIC_PATHS.includes(page.url.pathname));
 
 	onMount(loadSession);
 </script>
@@ -34,8 +34,11 @@
 	</div>
 	{@render children()}
 {:else if !session.ready}
-	<div class="flex min-h-screen items-center justify-center p-6 text-sm text-muted-foreground">
-		🛀 Adusing
+	<div
+		class="flex min-h-screen items-center justify-center gap-2.5 p-6 text-sm text-muted-foreground"
+	>
+		<BrandMark size="sm" class="animate-pulse" />
+		Adusing
 	</div>
 {:else if session.error}
 	<div class="flex min-h-screen items-center justify-center p-6">
@@ -47,18 +50,10 @@
 		</div>
 	</div>
 {:else if session.user}
-	<Sidebar.Provider>
-		<AppSidebar />
-		<div class="flex min-h-screen min-w-0 flex-1 flex-col">
-			<header
-				class="flex h-14 items-center gap-3 border-b border-border/70 bg-background px-4 md:hidden"
-			>
-				<Sidebar.Trigger />
-				<span class="font-display text-lg font-medium tracking-tight">🛀&nbsp;&nbsp;Adus</span>
-			</header>
-			<main class="mx-auto w-full max-w-6xl flex-1 px-5 py-6 sm:px-8 sm:py-8">
-				{@render children()}
-			</main>
-		</div>
-	</Sidebar.Provider>
+	<div class="flex min-h-screen flex-col overflow-x-clip">
+		<TopBar />
+		<main class="mx-auto w-full max-w-6xl flex-1 px-5 py-6 sm:px-8 sm:py-8">
+			{@render children()}
+		</main>
+	</div>
 {/if}

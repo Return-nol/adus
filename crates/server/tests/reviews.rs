@@ -183,13 +183,21 @@ async fn status_filter(pool: PgPool) {
     let app = app(pool.clone()).await;
     let admin = setup_admin(&app).await;
     let repo = add_repo(&pool, ConnectionKind::Github, "acme", None, "api").await;
-    add_review(&pool, repo, 1, "done", Some("2026-01-01T10:00:00Z")).await;
+    let done = add_review(&pool, repo, 1, "done", Some("2026-01-01T10:00:00Z")).await;
     let skipped = add_review(&pool, repo, 2, "skipped", Some("2026-01-02T10:00:00Z")).await;
 
     let reply = send(&app, get("/api/v1/reviews?status=skipped", Some(&admin))).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body["total"], 1);
     assert_eq!(ids(&reply.body), [skipped.to_string()]);
+    assert_eq!(reply.body["skipped"], 1);
+
+    // `hide_skipped` drops skipped runs; `skipped` still counts them for the toggle badge.
+    let reply = send(&app, get("/api/v1/reviews?hide_skipped=true", Some(&admin))).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["total"], 1);
+    assert_eq!(ids(&reply.body), [done.to_string()]);
+    assert_eq!(reply.body["skipped"], 1);
 
     let reply = send(&app, get("/api/v1/reviews?status=nope", Some(&admin))).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);

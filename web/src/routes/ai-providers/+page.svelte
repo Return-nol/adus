@@ -5,44 +5,49 @@
 	import { api, ApiError } from '#lib/api.js';
 	import { session } from '#lib/session.svelte.js';
 	import AiKeyDialog from '#lib/components/ai-key-dialog.svelte';
+	import ProviderCard, {
+		keyColumns,
+		keyHeaders
+	} from '#lib/components/ai-providers/provider-card.svelte';
+	import * as Page from '#lib/components/page/index.js';
 	import ProviderDialog, {
-		kindLabel,
 		type AiKey,
 		type Provider
 	} from '#lib/components/provider-dialog.svelte';
+	import RowsSkeleton from '#lib/components/rows-skeleton.svelte';
+	import * as Section from '#lib/components/section/index.js';
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
-	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import * as Card from '#lib/components/ui/card/index.js';
-	import { Switch } from '#lib/components/ui/switch/index.js';
-	import * as Table from '#lib/components/ui/table/index.js';
+	import * as Empty from '#lib/components/ui/empty/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
-	import TableSkeleton from '#lib/components/table-skeleton.svelte';
+	import RiAddLine from 'remixicon-svelte/icons/add-line';
 
-	type Settings = { default_provider_id: string | null };
+	// Only the fields this page reads or must send back on `PUT /settings`.
+	type Settings = {
+		default_provider_id: string | null;
+		max_files_per_review: number;
+		max_patch_lines_per_file: number;
+	};
 
-	let providers = $state<Provider[]>([]);
-	let settings = $state<Settings | null>(null);
+	// API responses are only ever reassigned, never mutated: `$state.raw` skips the proxy.
+	let providers = $state.raw<Provider[]>([]);
+	let settings = $state.raw<Settings | null>(null);
 	let loaded = $state(false);
 	// Ids (provider, key) with a request in flight; their buttons are disabled.
 	const busy = new SvelteSet<string>();
+	// Key ids being tested, so only their Test button says "Testing…".
+	const testing = new SvelteSet<string>();
 
 	let providerOpen = $state(false);
-	let editProvider = $state<Provider | null>(null);
+	let editProvider = $state.raw<Provider | null>(null);
 	let keyOpen = $state(false);
 	let keyProviderId = $state('');
-	let editKey = $state<AiKey | null>(null);
+	let editKey = $state.raw<AiKey | null>(null);
 	let confirmOpen = $state(false);
 	let confirm = $state<{ title: string; text: string; run: () => Promise<void> } | null>(null);
 
 	// The server enforces admin too; this only hides/disables controls for role `user`.
 	const isAdmin = $derived(session.user?.role === 'admin');
-	const statusVariant = {
-		ok: 'default',
-		invalid: 'destructive',
-		rate_limited: 'secondary'
-	} as const;
-	const statusLabel = { ok: 'ok', invalid: 'invalid', rate_limited: 'rate limited' } as const;
 
 	function fail(e: unknown) {
 		toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
@@ -83,6 +88,7 @@
 	async function runTest(k: AiKey) {
 		if (busy.has(k.id)) return;
 		busy.add(k.id);
+		testing.add(k.id);
 		try {
 			const r = await api<{ ok: boolean; error?: string }>('POST', `/ai-keys/${k.id}/test`, {});
 			if (r.ok) toast.success(`Key ${k.label} works`);
@@ -91,213 +97,138 @@
 			fail(e);
 		} finally {
 			busy.delete(k.id);
+			testing.delete(k.id);
 		}
 	}
 
-	function cooldown(k: AiKey) {
-		if (!k.cooldown_until || new Date(k.cooldown_until) <= new Date()) return '—';
-		return `until ${new Date(k.cooldown_until).toLocaleString()}`;
+	// `PUT /settings` requires the two limits; send the current ones back unchanged.
+	function setDefault(p: Provider) {
+		guarded(p.id, async () => {
+			const current = await api<Settings>('GET', '/settings');
+			await api('PUT', '/settings', {
+				default_provider_id: p.id,
+				max_files_per_review: current.max_files_per_review,
+				max_patch_lines_per_file: current.max_patch_lines_per_file
+			});
+			toast.success(`${p.name} is now the default provider`);
+		});
+	}
+
+	function addProvider() {
+		editProvider = null;
+		providerOpen = true;
 	}
 </script>
 
-<div class="mb-6 flex items-center justify-between">
-	<h1 class="font-display text-3xl font-medium tracking-[0.01em] text-foreground">AI Providers</h1>
-	{#if isAdmin}
-		<Button
-			disabled={!loaded}
-			onclick={() => {
-				editProvider = null;
-				providerOpen = true;
-			}}
-		>
-			Add provider
-		</Button>
-	{/if}
-</div>
+<Page.Root>
+	<Page.Header divider>
+		<Page.Title>AI Providers</Page.Title>
+		<Page.Description>
+			Configure LLM providers, model routing, and API key pools for code reviews.
+		</Page.Description>
+		{#if isAdmin}
+			<Page.Actions>
+				<Button disabled={!loaded} onclick={addProvider}><RiAddLine /> Add provider</Button>
+			</Page.Actions>
+		{/if}
+	</Page.Header>
 
-{#if !loaded}
-	<Card.Root>
-		<Card.Header>
-			<div class="flex items-center gap-2">
-				<Skeleton class="h-6 w-28" />
-				<Skeleton class="h-5 w-20 rounded-full" />
-				<Skeleton class="h-5 w-16 rounded-full" />
-			</div>
-			<Skeleton class="h-4 w-64" />
+	{#if !loaded}
+		<div class="grid grid-cols-1 gap-6" aria-busy="true">
+			<span class="sr-only" role="status">Loading…</span>
+			{#each { length: 2 } as _, i (i)}
+				<Section.Root aria-hidden="true">
+					<Section.Header class="gap-y-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<Skeleton class="h-6 w-28" />
+							<Skeleton class="h-5 w-20 rounded-full" />
+						</div>
+						<div class="flex flex-wrap gap-2 pt-1">
+							<Skeleton class="h-6 w-44 rounded-md" />
+							<Skeleton class="h-6 w-36 rounded-md" />
+						</div>
+						{#if isAdmin}
+							<Section.Actions>
+								<Skeleton class="h-5 w-8 rounded-full" />
+								<Skeleton class="h-8 w-14 rounded-md" />
+								<Skeleton class="size-8 rounded-md" />
+							</Section.Actions>
+						{/if}
+					</Section.Header>
+					<Section.Toolbar class="flex items-center justify-between gap-2">
+						<Skeleton class="h-4 w-24" />
+						{#if isAdmin}<Skeleton class="h-7 w-20 rounded-md" />{/if}
+					</Section.Toolbar>
+					<Section.Content flush>
+						<RowsSkeleton columns={keyColumns} headers={keyHeaders} rows={i === 0 ? 2 : 1} />
+					</Section.Content>
+				</Section.Root>
+			{/each}
+		</div>
+	{:else if providers.length === 0}
+		<Empty.Root>
+			<Empty.Header>
+				<Empty.Title>No AI providers configured</Empty.Title>
+				<Empty.Description>
+					{isAdmin
+						? 'Add an OpenAI, Anthropic, Gemini or OpenAI-compatible provider, then give it one or more API keys.'
+						: 'An admin needs to add an AI provider.'}
+				</Empty.Description>
+			</Empty.Header>
 			{#if isAdmin}
-				<Card.Action class="flex items-center gap-2">
-					<Skeleton class="h-5 w-9 rounded-full" />
-					<Skeleton class="h-8 w-14 rounded-lg" />
-					<Skeleton class="h-8 w-16 rounded-lg" />
-				</Card.Action>
+				<Empty.Content>
+					<Button onclick={addProvider}><RiAddLine /> Add provider</Button>
+				</Empty.Content>
 			{/if}
-		</Card.Header>
-		<Card.Content class="space-y-4">
-			<TableSkeleton headers={['Label', 'Key', 'Status', 'Cooldown', 'Enabled', 'Actions']} />
-			{#if isAdmin}<Skeleton class="h-8 w-20 rounded-lg" />{/if}
-		</Card.Content>
-	</Card.Root>
-{:else if providers.length === 0}
-	<div
-		class="rounded-xl border border-dashed border-border bg-card px-8 py-12 text-center text-sm text-muted-foreground"
-	>
-		{isAdmin
-			? 'Add an AI provider, then add one or more API keys to it.'
-			: 'No AI providers yet. An admin needs to add one.'}
-	</div>
-{/if}
-
-<div class="space-y-6">
-	{#each providers as p (p.id)}
-		<Card.Root>
-			<Card.Header>
-				<Card.Title class="flex flex-wrap items-center gap-2">
-					{p.name}
-					<Badge variant="secondary">{kindLabel[p.kind]}</Badge>
-					{#if settings?.default_provider_id === p.id}<Badge>default</Badge>{/if}
-					{#if !p.enabled}<Badge variant="outline">disabled</Badge>{/if}
-				</Card.Title>
-				<Card.Description>
-					{#if p.base_url}<code>{p.base_url}</code> ·
-					{/if}
-					Primary:
-					{#if p.primary_model}<code>{p.primary_model}</code>{:else}<span class="text-destructive">
-							not set — edit to choose a model
-						</span>{/if} · Fast:
-					{#if p.fast_model}<code>{p.fast_model}</code>{:else}uses primary{/if}
-				</Card.Description>
-				{#if isAdmin}
-					<Card.Action class="flex flex-wrap items-center gap-2">
-						<Switch
-							aria-label={`Enabled: ${p.name}`}
-							disabled={busy.has(p.id)}
-							bind:checked={
-								() => p.enabled,
-								(v) => guarded(p.id, () => api('PATCH', `/ai-providers/${p.id}`, { enabled: v }))
-							}
-						/>
-						<Button
-							variant="outline"
-							size="sm"
-							disabled={busy.has(p.id)}
-							onclick={() => {
-								editProvider = p;
-								providerOpen = true;
-							}}
-						>
-							Edit
-						</Button>
-						<Button
-							variant="destructive"
-							size="sm"
-							disabled={busy.has(p.id)}
-							onclick={() =>
-								askDelete(
-									p.id,
-									`Delete provider ${p.name}?`,
-									'Its keys are deleted too. A provider that is the default or used by a repository cannot be deleted.',
-									`/ai-providers/${p.id}`
-								)}
-						>
-							Delete
-						</Button>
-					</Card.Action>
-				{/if}
-			</Card.Header>
-			<Card.Content class="space-y-4">
-				<Table.Root>
-					<Table.Header>
-						<Table.Row>
-							<Table.Head>Label</Table.Head>
-							<Table.Head>Key</Table.Head>
-							<Table.Head>Status</Table.Head>
-							<Table.Head>Cooldown</Table.Head>
-							<Table.Head>Enabled</Table.Head>
-							<Table.Head class="text-right">Actions</Table.Head>
-						</Table.Row>
-					</Table.Header>
-					<Table.Body>
-						{#each p.keys as k (k.id)}
-							<Table.Row>
-								<Table.Cell>{k.label}</Table.Cell>
-								<Table.Cell><code>••••{k.key_last4}</code></Table.Cell>
-								<Table.Cell>
-									<Badge variant={statusVariant[k.status]}>{statusLabel[k.status]}</Badge>
-								</Table.Cell>
-								<Table.Cell class="text-muted-foreground">{cooldown(k)}</Table.Cell>
-								<Table.Cell>
-									<Switch
-										aria-label={`Enabled: ${k.label}`}
-										disabled={!isAdmin || busy.has(k.id)}
-										bind:checked={
-											() => k.enabled,
-											(v) => guarded(k.id, () => api('PATCH', `/ai-keys/${k.id}`, { enabled: v }))
-										}
-									/>
-								</Table.Cell>
-								<Table.Cell class="space-x-2 text-right">
-									{#if isAdmin}
-										<Button
-											variant="outline"
-											size="sm"
-											disabled={busy.has(k.id)}
-											onclick={() => runTest(k)}
-										>
-											Test
-										</Button>
-										<Button
-											variant="outline"
-											size="sm"
-											disabled={busy.has(k.id)}
-											onclick={() => {
-												keyProviderId = p.id;
-												editKey = k;
-												keyOpen = true;
-											}}
-										>
-											Edit
-										</Button>
-										<Button
-											variant="outline"
-											size="sm"
-											disabled={busy.has(k.id)}
-											onclick={() =>
-												askDelete(
-													k.id,
-													`Delete key ${k.label}?`,
-													'Usage history is kept. This cannot be undone.',
-													`/ai-keys/${k.id}`
-												)}
-										>
-											Delete
-										</Button>
-									{/if}
-								</Table.Cell>
-							</Table.Row>
-						{:else}
-							<Table.Row>
-								<Table.Cell colspan={6} class="text-muted-foreground">No keys yet.</Table.Cell>
-							</Table.Row>
-						{/each}
-					</Table.Body>
-				</Table.Root>
-				{#if isAdmin}
-					<Button
-						variant="outline"
-						size="sm"
-						onclick={() => {
-							keyProviderId = p.id;
-							editKey = null;
-							keyOpen = true;
-						}}
-					>
-						Add key
-					</Button>
-				{/if}
-			</Card.Content>
-		</Card.Root>
-	{/each}
-</div>
+		</Empty.Root>
+	{:else}
+		<div class="grid grid-cols-1 gap-6">
+			{#each providers as p (p.id)}
+				<ProviderCard
+					provider={p}
+					isDefault={settings?.default_provider_id === p.id}
+					{isAdmin}
+					isBusy={(id) => busy.has(id)}
+					isTesting={(id) => testing.has(id)}
+					onToggle={(v) =>
+						guarded(p.id, () => api('PATCH', `/ai-providers/${p.id}`, { enabled: v }))}
+					onEdit={() => {
+						editProvider = p;
+						providerOpen = true;
+					}}
+					onSetDefault={() => setDefault(p)}
+					onDelete={() =>
+						askDelete(
+							p.id,
+							`Delete provider ${p.name}?`,
+							'Its keys are deleted too. A provider that is the default or used by a repository cannot be deleted.',
+							`/ai-providers/${p.id}`
+						)}
+					onAddKey={() => {
+						keyProviderId = p.id;
+						editKey = null;
+						keyOpen = true;
+					}}
+					onToggleKey={(k, v) =>
+						guarded(k.id, () => api('PATCH', `/ai-keys/${k.id}`, { enabled: v }))}
+					onTestKey={runTest}
+					onEditKey={(k) => {
+						keyProviderId = p.id;
+						editKey = k;
+						keyOpen = true;
+					}}
+					onDeleteKey={(k) =>
+						askDelete(
+							k.id,
+							`Delete key ${k.label}?`,
+							'Usage history is kept. This cannot be undone.',
+							`/ai-keys/${k.id}`
+						)}
+				/>
+			{/each}
+		</div>
+	{/if}
+</Page.Root>
 
 <ProviderDialog bind:open={providerOpen} provider={editProvider} onsaved={load} />
 <AiKeyDialog bind:open={keyOpen} providerId={keyProviderId} aiKey={editKey} onsaved={load} />

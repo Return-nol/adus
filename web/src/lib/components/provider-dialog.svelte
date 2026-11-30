@@ -62,6 +62,7 @@
 	let models = $state<string[]>([]);
 	let tested = $state(false);
 	let testing = $state(false);
+	let loadingModels = $state(false);
 	let busy = $state(false);
 
 	// Reset the form each time the dialog opens, and drop any entered API key on close.
@@ -79,6 +80,7 @@
 		models = [];
 		tested = false;
 		testing = false;
+		loadingModels = false;
 	});
 
 	const shownKind = $derived(provider?.kind ?? kind);
@@ -88,6 +90,10 @@
 			baseUrl.trim().replace(/\/+$/, '') !== (provider?.base_url ?? '').trim().replace(/\/+$/, '')
 	);
 	const needsKey = $derived(!provider || provider.keys.length === 0 || urlChanged);
+	// Editing with the stored key and URL untouched: that connection already works, so the
+	// models can change without a new test. A typed key or a new URL needs a test again.
+	const savedConnection = $derived(Boolean(provider) && !needsKey && !apiKey.trim());
+	const ready = $derived(tested || savedConnection);
 	const canTest = $derived(
 		!testing &&
 			!busy &&
@@ -95,7 +101,7 @@
 			(shownKind !== 'openai_compatible' || Boolean(baseUrl.trim()))
 	);
 	const canSave = $derived(
-		!busy && !testing && tested && Boolean(name.trim()) && Boolean(primary.value.trim())
+		!busy && !testing && ready && Boolean(name.trim()) && Boolean(primary.value.trim())
 	);
 
 	function resetConnection() {
@@ -124,6 +130,26 @@
 			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
 		} finally {
 			testing = false;
+		}
+	}
+
+	// The first time a picker opens on a saved connection, fill it from the server's model-list
+	// cache (no forced refresh). On failure the picker still accepts a typed model name.
+	async function loadSavedModels() {
+		if (!provider || !savedConnection || tested || models.length > 0 || loadingModels) return;
+		loadingModels = true;
+		try {
+			const reply = await api<{ models: string[] }>('POST', '/ai-providers/models', {
+				provider_id: provider.id,
+				base_url: baseUrl.trim(),
+				refresh: false
+			});
+			// Ignore the reply if the user typed a key or changed the URL meanwhile.
+			if (savedConnection && !tested) models = reply.models;
+		} catch (e) {
+			toast.error(e instanceof ApiError ? e.message : 'Could not load models');
+		} finally {
+			loadingModels = false;
 		}
 	}
 
@@ -188,22 +214,22 @@
 				<span class="text-xs font-normal text-muted-foreground">(optional)</span>
 			{/if}
 		</Label>
-		<Popover.Root bind:open={picker.open}>
-			<Popover.Trigger disabled={!tested}>
+		<Popover.Root bind:open={picker.open} onOpenChange={(next) => next && loadSavedModels()}>
+			<Popover.Trigger disabled={!ready}>
 				{#snippet child({ props })}
 					<Button
 						{...props}
 						variant="outline"
 						role="combobox"
 						aria-expanded={picker.open}
-						disabled={!tested}
+						disabled={!ready}
 						class="w-full justify-between rounded-sm font-normal"
 					>
 						{#if picker.value}
 							<span class="truncate font-mono">{picker.value}</span>
 						{:else}
 							<span class="text-muted-foreground">
-								{tested ? placeholder : 'Test connection to load models'}
+								{ready ? placeholder : 'Test connection to load models'}
 							</span>
 						{/if}
 						<RiArrowDownSLine data-icon="inline-end" class="text-muted-foreground" />
@@ -214,7 +240,9 @@
 				<Command.Root>
 					<Command.Input placeholder="Search or type a model..." bind:value={picker.search} />
 					<Command.List>
-						<Command.Empty>No matching models.</Command.Empty>
+						<Command.Empty>
+							{loadingModels ? 'Loading models…' : 'No matching models.'}
+						</Command.Empty>
 						{#if allowNone}
 							<Command.Item
 								value="None (use Primary model)"
@@ -265,7 +293,9 @@
 		<Dialog.Header>
 			<Dialog.Title>{provider ? `Edit ${provider.name}` : 'Add provider'}</Dialog.Title>
 			<Dialog.Description>
-				Test the provider connection first to load available models.
+				{provider
+					? 'Change the models directly, or test the connection after entering a new key or URL.'
+					: 'Test the provider connection first to load available models.'}
 			</Dialog.Description>
 		</Dialog.Header>
 		<form class="grid gap-4" onsubmit={submit}>

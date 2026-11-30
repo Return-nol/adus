@@ -14,7 +14,8 @@ use adus_db::{
 };
 use adus_server::{
     AppState,
-    doctor::{self, Report, Status, Verdict, print_report},
+    doctor::{self, Group, Report, Status, Verdict, print_report},
+    router,
 };
 use axum::http::StatusCode;
 use common::{
@@ -119,6 +120,20 @@ async fn doctor_ok_when_everything_is_healthy(pool: PgPool) {
     assert_eq!(report.verdict, Verdict::Ok);
     assert!(report.checks.iter().all(|c| c.status == Status::Ok));
     assert!(report.checks.len() >= 8, "{:?}", report.checks);
+    // Each check carries the dashboard card it belongs to.
+    let group = |prefix: &str| {
+        report
+            .checks
+            .iter()
+            .find(|c| c.name.starts_with(prefix))
+            .map(|c| c.group)
+    };
+    assert_eq!(group("Database"), Some(Group::Infrastructure));
+    assert_eq!(group("Redis"), Some(Group::Queue));
+    assert_eq!(group("Workers"), Some(Group::Queue));
+    assert_eq!(group("Default provider"), Some(Group::Integrations));
+    assert_eq!(group("Webhooks"), Some(Group::Integrations));
+    assert_eq!(group("Git:"), Some(Group::Infrastructure));
     // The test host (and CI) has git 2.31+ on PATH.
     let git: Vec<_> = report
         .checks
@@ -428,6 +443,38 @@ async fn user_role_cannot_run_doctor_403(pool: PgPool) {
     assert_eq!(first["status"], "fail");
     assert!(first["impact"].is_string() && first["fix"].is_string());
     cleanup_queue(&prefix).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn admin_doctor_serves_cached_report_until_fresh_is_requested(pool: PgPool) {
+    let w = healthy_world(pool).await;
+    let app = router(w.state.clone());
+    let setup = json!({ "email": "admin@example.com", "password": "correct horse" });
+    let admin = cookie_pair(&send(&app, post_json("/api/v1/auth/setup", &setup, None)).await);
+
+    // Nothing cached yet: the first request runs the checks.
+    let first = send(&app, get("/api/v1/admin/doctor", Some(&admin))).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(first.body["verdict"], "ok");
+    let checked_at = first.body["checked_at"].as_str().unwrap().to_string();
+    assert!(chrono::DateTime::parse_from_rfc3339(&checked_at).is_ok());
+
+    // The connection token breaks; the cached report does not notice.
+    w.git.with(|s| {
+        s.bad_tokens.insert(PAT.to_string());
+    });
+    let cached = send(&app, get("/api/v1/admin/doctor", Some(&admin))).await;
+    assert_eq!(cached.body["verdict"], "ok");
+    assert_eq!(cached.body["checked_at"], checked_at.as_str());
+
+    // `fresh=true` re-runs every check and replaces the cache.
+    let fresh = send(&app, get("/api/v1/admin/doctor?fresh=true", Some(&admin))).await;
+    assert_eq!(fresh.status, StatusCode::OK);
+    assert_eq!(fresh.body["verdict"], "degraded");
+    assert_ne!(fresh.body["checked_at"], checked_at.as_str());
+    let after = send(&app, get("/api/v1/admin/doctor", Some(&admin))).await;
+    assert_eq!(after.body, fresh.body);
+    cleanup_queue(&w.prefix).await;
 }
 
 #[tokio::test]

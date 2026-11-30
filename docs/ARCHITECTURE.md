@@ -21,6 +21,7 @@ flowchart LR
         WH["Webhook Ingress (/webhooks/github, /webhooks/azure)"]
         Worker["Worker Pool (N workers, JOB_TIMEOUT 33m)"]
         Sched["Scheduler (delayed job promotion + 5m stale sweep)"]
+        Doctor["Doctor refresher (cached health report, every 5m)"]
         Engine["Review & Learning Engine (crates/review)"]
         Clones["Ephemeral Clones (temp/adus-clones/adus-uuid)"]
         LlmRouter["LlmRouter (LRU multi-key, cooldowns, effort)"]
@@ -45,6 +46,8 @@ flowchart LR
     WH -->|"SET NX dedup + XADD adus:jobs"| RD
     Sched -->|"ZRANGEBYSCORE -> XADD"| RD
     Sched -->|"fail_stale older than 35m"| PG
+    Doctor -->|"DB, Redis heartbeats, PAT + webhook checks"| PG
+    API -->|"GET admin/doctor reads cache"| Doctor
     Worker -->|"XREADGROUP + XAUTOCLAIM"| RD
     Worker -->|"Per-PR lock pr:repo:pr"| RD
     Worker --> Engine

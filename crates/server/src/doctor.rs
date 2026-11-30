@@ -5,11 +5,13 @@
 //! Satu-satunya tulisan ke luar adalah `XGROUP CREATE ... MKSTREAM` yang idempoten di
 //! `Queue::connect` (saat CLI membangun state); `run` sendiri tidak menulis apa pun.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use adus_db::{ai, connections, repositories, settings};
 use adus_review::workspace::{parse_git_version, version_supported};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::{
     api::{connections::describe, repositories::repo_ref},
@@ -20,6 +22,8 @@ use crate::{
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
 /// `git --version` yang lebih lama dari ini dianggap gagal.
 const GIT_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often `adus serve` refreshes the cached report in the background.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// Urutan deklarasi = urutan tampil: Fail dulu, lalu Warn, lalu Ok.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -30,10 +34,24 @@ pub enum Status {
     Ok,
 }
 
+/// Kelompok tampilan di dashboard (System status); CLI tidak memakainya.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    /// Redis, worker, dead-letter stream.
+    Queue,
+    /// Postgres, migrasi, `git`.
+    #[default]
+    Infrastructure,
+    /// Provider AI, key, connection, webhook.
+    Integrations,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub name: String,
     pub status: Status,
+    pub group: Group,
     /// Apa akibatnya bagi review. Kosong jika `Ok`.
     pub impact: Option<String>,
     /// Apa yang harus dilakukan. Kosong jika `Ok`.
@@ -52,6 +70,43 @@ pub enum Verdict {
 pub struct Report {
     pub verdict: Verdict,
     pub checks: Vec<Check>,
+    /// When the checks ran (UTC; serialized as RFC 3339).
+    pub checked_at: DateTime<Utc>,
+}
+
+/// The last doctor report, shared by the API and the background refresher in `adus serve`,
+/// so dashboard requests do not re-run every (network-bound) check.
+#[derive(Clone, Default)]
+pub struct DoctorCache {
+    report: Arc<RwLock<Option<Report>>>,
+    /// Single-flight: at most one `run` at a time.
+    running: Arc<Mutex<()>>,
+}
+
+impl DoctorCache {
+    /// The cached report, if any check has completed yet.
+    pub async fn get(&self) -> Option<Report> {
+        self.report.read().await.clone()
+    }
+
+    /// Run every check now and cache the result. A caller that waited for a refresh already in
+    /// flight gets that refresh's report instead of starting another run.
+    pub async fn refresh(&self, state: &AppState) -> Report {
+        let seen = self.checked_at().await;
+        let _running = self.running.lock().await;
+        if let Some(report) = self.get().await
+            && Some(report.checked_at) != seen
+        {
+            return report;
+        }
+        let report = run(state).await;
+        *self.report.write().await = Some(report.clone());
+        report
+    }
+
+    async fn checked_at(&self) -> Option<DateTime<Utc>> {
+        self.report.read().await.as_ref().map(|r| r.checked_at)
+    }
 }
 
 impl Check {
@@ -59,6 +114,7 @@ impl Check {
         Check {
             name: name.into(),
             status: Status::Ok,
+            group: Group::default(),
             impact: None,
             fix: None,
         }
@@ -68,6 +124,7 @@ impl Check {
         Check {
             name: name.into(),
             status,
+            group: Group::default(),
             impact: Some(impact.to_string()),
             fix: Some(fix.to_string()),
         }
@@ -81,6 +138,7 @@ impl Report {
         Report {
             verdict: Verdict::NotRunning,
             checks: vec![Check::problem(Status::Fail, name, impact, fix)],
+            checked_at: Utc::now(),
         }
     }
 }
@@ -91,12 +149,29 @@ pub async fn run(state: &AppState) -> Report {
     let mut core = Vec::new();
     let mut extra = Vec::new();
 
-    if check_database(state, &mut core).await {
+    // Each checker appends; the new entries get that checker's group.
+    let tag = |v: &mut Vec<Check>, from: usize, group: Group| {
+        v[from..].iter_mut().for_each(|c| c.group = group);
+    };
+
+    let (c, e) = (core.len(), extra.len());
+    let db_ok = check_database(state, &mut core).await;
+    tag(&mut core, c, Group::Infrastructure);
+    if db_ok {
+        let c = core.len();
         check_settings(state, &mut core).await;
+        tag(&mut core, c, Group::Integrations);
     }
+    let c = core.len();
     check_redis(state, &mut core, &mut extra).await;
+    tag(&mut core, c, Group::Queue);
+    tag(&mut extra, e, Group::Queue);
+    let e = extra.len();
     check_git(state, &mut extra).await;
+    tag(&mut extra, e, Group::Integrations);
+    let e = extra.len();
     check_git_binary(&mut extra).await;
+    tag(&mut extra, e, Group::Infrastructure);
 
     let verdict = if core.iter().any(|c| c.status == Status::Fail) {
         Verdict::NotRunning
@@ -108,7 +183,11 @@ pub async fn run(state: &AppState) -> Report {
     let mut checks = core;
     checks.extend(extra);
     checks.sort_by_key(|c| c.status); // stabil: urutan pengecekan tetap dalam tiap status
-    Report { verdict, checks }
+    Report {
+        verdict,
+        checks,
+        checked_at: Utc::now(),
+    }
 }
 
 /// Postgres terjangkau dan semua migrasi terpasang. `false` jika DB tidak bisa dipakai,
