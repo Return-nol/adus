@@ -23,6 +23,9 @@ export type Review = {
 /** `GET /reviews`: one page, the filtered total, and the skipped count for the repo filter. */
 export type ReviewPage = { items: Review[]; total: number; skipped: number };
 
+/** `GET /reviews` page size. */
+export const PER_PAGE = 20;
+
 export const reviewStatuses: ReviewStatus[] = ['queued', 'running', 'done', 'failed', 'skipped'];
 
 export const statusMeta: Record<ReviewStatus, { label: string; tone: StatusTone }> = {

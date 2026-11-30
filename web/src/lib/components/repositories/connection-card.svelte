@@ -13,6 +13,9 @@
 		learning_mode: LearningMode;
 	};
 
+	/** The two repository fields pickers and filters need. */
+	export type RepoRef = Pick<Repo, 'id' | 'display_name'>;
+
 	export type RepoPatch = {
 		enabled?: boolean;
 		auto_review?: boolean;
