@@ -71,7 +71,7 @@ where
 }
 
 /// Unduh, verifikasi, ekstrak, smoke test, lalu pasang. Mengembalikan
-/// `<plugin_dir>/<version>/<entrypoint>`. Saat gagal, staging dihapus dan `<version>/` tidak disentuh.
+/// `<plugin_dir>/<version>/<direktori puncak arsip>/<entrypoint>`. Saat gagal, staging dihapus dan `<version>/` tidak disentuh.
 pub async fn install<F, Fut>(req: InstallRequest<'_>, smoke: F) -> Result<PathBuf, InstallError>
 where
     F: FnOnce(PathBuf) -> Fut,
@@ -118,9 +118,9 @@ where
 
     let extract_to = staging.to_path_buf();
     let entrypoint = req.entrypoint.to_string();
-    blocking(move || extract(&download_path, &extract_to, &entrypoint)).await?;
+    let top = blocking(move || extract(&download_path, &extract_to, &entrypoint)).await?;
 
-    let staged_entrypoint = staging.join(req.entrypoint);
+    let staged_entrypoint = staging.join(&top).join(req.entrypoint);
     let found = smoke(staged_entrypoint)
         .await
         .map_err(InstallError::Smoke)?;
@@ -136,7 +136,7 @@ where
     let plugin_dir = req.plugin_dir.to_path_buf();
     let version = req.version.to_string();
     let entrypoint = req.entrypoint.to_string();
-    blocking(move || finalize(&staging, &plugin_dir, &version, &entrypoint)).await
+    blocking(move || finalize(&staging, &plugin_dir, &version, &top, &entrypoint)).await
 }
 
 /// Mengunduh ke `dest` sambil menghitung SHA-256; mengembalikan digest hex.
@@ -180,8 +180,13 @@ fn is_plain_relative(path: &str) -> bool {
 }
 
 /// Ekstrak `archive` ke `dest`. Hanya direktori dan file biasa yang dibuat; entri link,
-/// path absolut, `..`, atau lebih dari satu direktori puncak ditolak.
-fn extract(archive: &Path, dest: &Path, entrypoint: &str) -> Result<(), InstallError> {
+/// path absolut, `..`, atau lebih dari satu direktori puncak ditolak. `entrypoint` relatif terhadap
+/// direktori puncak itu; mengembalikan namanya.
+fn extract(
+    archive: &Path,
+    dest: &Path,
+    entrypoint: &str,
+) -> Result<std::ffi::OsString, InstallError> {
     let file = std::fs::File::open(archive).map_err(io_err)?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut top: Option<std::ffi::OsString> = None;
@@ -224,16 +229,17 @@ fn extract(archive: &Path, dest: &Path, entrypoint: &str) -> Result<(), InstallE
         apply_mode(&target, mode)?;
     }
 
-    if top.is_none() {
+    let Some(top) = top else {
         return Err(unsafe_archive("empty archive"));
-    }
-    let entrypoint_ok = std::fs::symlink_metadata(dest.join(entrypoint))
+    };
+    let entrypoint_ok = std::fs::symlink_metadata(dest.join(&top).join(entrypoint))
         .map(|m| m.is_file())
         .unwrap_or(false);
     if !entrypoint_ok {
         return Err(unsafe_archive("entrypoint missing"));
     }
-    std::fs::remove_file(archive).map_err(io_err)
+    std::fs::remove_file(archive).map_err(io_err)?;
+    Ok(top)
 }
 
 /// Path entri yang sudah divalidasi: hanya komponen biasa (`.` dilewati).
@@ -270,6 +276,7 @@ fn finalize(
     staging: &Path,
     plugin_dir: &Path,
     version: &str,
+    top: &std::ffi::OsStr,
     entrypoint: &str,
 ) -> Result<PathBuf, InstallError> {
     std::fs::File::create(staging.join(MARKER)).map_err(io_err)?;
@@ -289,13 +296,24 @@ fn finalize(
             None => Err(io_err(err)),
         };
     }
-    Ok(target.join(entrypoint))
+    Ok(target.join(top).join(entrypoint))
 }
 
-/// `Some` hanya bila `<version>/` membawa marker selesai.
+/// `Some` hanya bila `<version>/` membawa marker selesai dan tepat satu direktori puncak.
 pub fn installed_entrypoint(plugin_dir: &Path, version: &str, entrypoint: &str) -> Option<PathBuf> {
     let root = plugin_dir.join(version);
-    root.join(MARKER).is_file().then(|| root.join(entrypoint))
+    if !root.join(MARKER).is_file() {
+        return None;
+    }
+    let mut dirs = std::fs::read_dir(&root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+    let top = dirs.next()?;
+    if dirs.next().is_some() {
+        return None;
+    }
+    Some(top.path().join(entrypoint))
 }
 
 /// Hapus versi lain, `<keep_version>/` tanpa marker, dan sisa `.staging-*`.

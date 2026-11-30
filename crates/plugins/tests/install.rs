@@ -12,7 +12,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const VERSION: &str = "1.6.7";
-const ENTRYPOINT: &str = "top/bin/tool";
+const ENTRYPOINT: &str = "bin/tool";
 const MARKER: &str = ".adus-installed";
 
 /// Header dengan nama dan link ditulis mentah, supaya nama berbahaya (`../x`) bisa dibuat.
@@ -145,13 +145,45 @@ async fn installs_verified_archive() {
 
     assert_eq!(
         entrypoint,
-        setup.plugin_dir.path().join(VERSION).join(ENTRYPOINT)
+        setup
+            .plugin_dir
+            .path()
+            .join(VERSION)
+            .join("top")
+            .join(ENTRYPOINT)
     );
     assert!(entrypoint.is_file());
     assert!(setup.plugin_dir.path().join(VERSION).join(MARKER).is_file());
     assert_eq!(
         installed_entrypoint(setup.plugin_dir.path(), VERSION, ENTRYPOINT),
         Some(entrypoint)
+    );
+}
+
+#[tokio::test]
+async fn resolves_entrypoint_under_whatever_single_top_dir_the_archive_has() {
+    let body = archive(&[
+        Entry::Dir("bundle-x/"),
+        Entry::File("bundle-x/bin/tool", b"#!/bin/sh\n", 0o755),
+    ]);
+    let sha = sha256_hex(&body);
+    let server = serve(body).await;
+    let setup = Setup::new();
+
+    let entrypoint = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
+        .await
+        .unwrap();
+
+    let expected = setup
+        .plugin_dir
+        .path()
+        .join(VERSION)
+        .join("bundle-x")
+        .join(ENTRYPOINT);
+    assert_eq!(entrypoint, expected);
+    assert_eq!(
+        installed_entrypoint(setup.plugin_dir.path(), VERSION, ENTRYPOINT),
+        Some(expected)
     );
 }
 
@@ -255,21 +287,33 @@ async fn assert_unsafe(entries: &[Entry<'_>]) {
     assert!(matches!(err, InstallError::UnsafeArchive(_)), "{err:?}");
     assert!(!called.load(Ordering::SeqCst), "smoke must not run");
     assert_nothing_left(setup.plugin_dir.path());
+    // `top/../../evil` dari dalam staging mendarat di sini bila penjaga jalur lolos.
+    assert!(
+        !setup.plugin_dir.path().join("evil").exists(),
+        "nothing may be written outside staging"
+    );
 }
 
+// Entri berbahaya di bawah direktori puncak yang sah, agar hanya penjaga jalur yang bisa menolaknya
+// (bukan pemeriksaan satu-direktori-puncak).
 #[tokio::test]
 async fn rejects_traversal_entry() {
     assert_unsafe(&[
         Entry::Dir("top/"),
         Entry::File("top/bin/tool", b"x", 0o755),
-        Entry::File("../evil", b"x", 0o644),
+        Entry::File("top/../../evil", b"x", 0o644),
     ])
     .await;
 }
 
 #[tokio::test]
 async fn rejects_absolute_entry() {
-    assert_unsafe(&[Entry::File("/tmp/evil", b"x", 0o644)]).await;
+    assert_unsafe(&[
+        Entry::Dir("top/"),
+        Entry::File("top/bin/tool", b"x", 0o755),
+        Entry::File("/top/evil", b"x", 0o644),
+    ])
+    .await;
 }
 
 #[tokio::test]
@@ -405,7 +449,7 @@ async fn keeps_existing_marked_install() {
     let setup = Setup::new();
     let existing = setup.plugin_dir.path().join(VERSION);
     std::fs::create_dir_all(existing.join("top/bin")).unwrap();
-    std::fs::write(existing.join(ENTRYPOINT), b"existing").unwrap();
+    std::fs::write(existing.join("top").join(ENTRYPOINT), b"existing").unwrap();
     std::fs::write(existing.join(MARKER), b"").unwrap();
 
     let entrypoint = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
@@ -425,7 +469,18 @@ fn installed_entrypoint_requires_marker() {
     let dir = tempfile::tempdir().unwrap();
     let version_dir = dir.path().join(VERSION);
     std::fs::create_dir_all(version_dir.join("top/bin")).unwrap();
-    std::fs::write(version_dir.join(ENTRYPOINT), b"x").unwrap();
+    std::fs::write(version_dir.join("top").join(ENTRYPOINT), b"x").unwrap();
+
+    assert_eq!(installed_entrypoint(dir.path(), VERSION, ENTRYPOINT), None);
+}
+
+#[test]
+fn installed_entrypoint_requires_exactly_one_top_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let version_dir = dir.path().join(VERSION);
+    std::fs::create_dir_all(version_dir.join("top")).unwrap();
+    std::fs::create_dir_all(version_dir.join("other")).unwrap();
+    std::fs::write(version_dir.join(MARKER), b"").unwrap();
 
     assert_eq!(installed_entrypoint(dir.path(), VERSION, ENTRYPOINT), None);
 }

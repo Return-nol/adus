@@ -10,21 +10,21 @@ const DOWNLOAD_BASE: &str = "https://github.com/colbymchenry/codegraph/releases/
 pub struct Asset {
     pub name: &'static str,
     pub sha256_hex: &'static str,
-    /// Path launcher relatif terhadap `<plugin_dir>/<version>/`.
+    /// Path launcher relatif terhadap satu-satunya direktori puncak arsip (nama direktori tidak di-hardcode, spec A.1).
     pub entrypoint: &'static str,
 }
 
 pub const LINUX_X64: Asset = Asset {
     name: "codegraph-linux-x64.tar.gz",
     sha256_hex: "55910bef8053997c5ffd0224e87d6543a498f0ad7ac320458fb33df662217a16",
-    entrypoint: "codegraph-linux-x64/bin/codegraph",
+    entrypoint: "bin/codegraph",
 };
 
 // Susunan arsip arm64 diasumsikan sama dengan x64 (spec A.1, belum diverifikasi).
 pub const LINUX_ARM64: Asset = Asset {
     name: "codegraph-linux-arm64.tar.gz",
     sha256_hex: "bc1628a1c1aed58db08976fcbf7f297c9a166b6a112c09ca08c588549c4e4dec",
-    entrypoint: "codegraph-linux-arm64/bin/codegraph",
+    entrypoint: "bin/codegraph",
 };
 
 /// Aset untuk pasangan OS/arsitektur (nilai `std::env::consts`); hanya Linux x64/arm64.
