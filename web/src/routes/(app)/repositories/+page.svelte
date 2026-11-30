@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, reload } from '#lib/api.js';
+	import { api, reload, toastError } from '#lib/api.js';
 	import { Busy } from '#lib/busy.svelte.js';
 	import { confirm } from '#lib/confirm.svelte.js';
 	import { session } from '#lib/session.svelte.js';
@@ -54,8 +54,9 @@
 		});
 	}
 
+	// Not guarded by `busy`: the card has no busy state, and two quick edits to one row must both land.
 	function patchRepo(repo: Repo, patch: RepoPatch) {
-		busy.run(repo.id, () => api('PATCH', `/repositories/${repo.id}`, patch));
+		api('PATCH', `/repositories/${repo.id}`, patch).catch(toastError).then(reload); // also snaps a failed switch back
 	}
 
 	// A 409 connection_in_use is toasted by `busy.run`.
