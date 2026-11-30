@@ -12,6 +12,7 @@ adus-core.workspace = true
 adus-db.workspace = true
 adus-git.workspace = true
 adus-llm.workspace = true
+adus-plugins.workspace = true
 adus-queue.workspace = true
 async-trait.workspace = true
 base64.workspace = true
@@ -29,6 +30,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# `test-support`: the canned code-index backend for the find_symbol / find_callers tests.
+adus-plugins = { workspace = true, features = ["test-support"] }
 chrono.workspace = true
 redis.workspace = true
 # `test-util`: paused clock (`start_paused`) for the agent's time-based wrap-up tests.

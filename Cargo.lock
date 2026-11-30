@@ -140,6 +140,7 @@ dependencies = [
  "adus-db",
  "adus-git",
  "adus-llm",
+ "adus-plugins",
  "adus-queue",
  "async-trait",
  "base64 0.22.1",

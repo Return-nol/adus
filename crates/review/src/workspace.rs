@@ -97,7 +97,7 @@ pub(crate) enum PathError {
     Invalid(String),
     #[error("path escapes the repository root")]
     EscapesRoot,
-    #[error("paths inside .git are not readable")]
+    #[error("paths inside .git and .codegraph are not readable")]
     ForbiddenGitPath,
     #[error("secret files are not readable")]
     SecretFile,
@@ -271,7 +271,7 @@ fn split_rel(rel: &str) -> Result<Vec<&str>, PathError> {
 
 fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), PathError> {
     for name in names {
-        if is_git_dir_name(name) {
+        if is_hidden_dir_name(name) {
             return Err(PathError::ForbiddenGitPath);
         }
         if is_secret_name(name) {
@@ -286,8 +286,9 @@ fn normalized_name(name: &str) -> String {
     name.trim_end_matches(['.', ' ']).to_ascii_lowercase()
 }
 
-fn is_git_dir_name(name: &str) -> bool {
-    normalized_name(name) == ".git"
+/// `.git` and `.codegraph`, the code index codegraph writes into the clone, are never readable.
+fn is_hidden_dir_name(name: &str) -> bool {
+    matches!(normalized_name(name).as_str(), ".git" | ".codegraph")
 }
 
 fn is_secret_name(name: &str) -> bool {
@@ -304,11 +305,11 @@ fn is_secret_name(name: &str) -> bool {
         || NAMES.contains(&name)
 }
 
-/// True when any component of `rel` (split on `/` or `\`) is `.git` or a secret file name,
+/// True when any component of `rel` (split on `/` or `\`) is `.git`, `.codegraph` or a secret file name,
 /// case-insensitively. Tools use it to filter listings and search results.
 pub(crate) fn is_secret_path(rel: &str) -> bool {
     rel.split(['/', '\\'])
-        .any(|name| is_git_dir_name(name) || is_secret_name(name))
+        .any(|name| is_hidden_dir_name(name) || is_secret_name(name))
 }
 
 /// Produces a [`RepoWorkspace`] for a PR head. A trait so engine tests can use a fake.
@@ -922,7 +923,7 @@ fn checkout_exceeds(repo: &Path, limit: u64) -> std::io::Result<bool> {
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
-            if dir == repo && entry.file_name() == ".git" {
+            if dir == repo && is_hidden_dir_name(&entry.file_name().to_string_lossy()) {
                 continue;
             }
             let path = entry.path();
@@ -1390,6 +1391,7 @@ mod tests {
             ("certs/server.pem", b"x"),
             ("keys/id_rsa", b"x"),
             (".git/HEAD", b"x"),
+            (".codegraph/codegraph.db", b"x"),
         ]);
         let cases: &[(&str, PathError)] = &[
             ("../etc/passwd", PathError::EscapesRoot),
@@ -1399,6 +1401,8 @@ mod tests {
             (".GIT/config", PathError::ForbiddenGitPath),
             ("sub/.git", PathError::ForbiddenGitPath),
             (".git./HEAD", PathError::ForbiddenGitPath),
+            (".codegraph/codegraph.db", PathError::ForbiddenGitPath),
+            ("sub/.CodeGraph", PathError::ForbiddenGitPath),
             (".env", PathError::SecretFile),
             (".env.production", PathError::SecretFile),
             ("certs/server.pem", PathError::SecretFile),
@@ -1469,6 +1473,8 @@ mod tests {
         for p in [
             ".git",
             "a/.git/config",
+            ".codegraph",
+            "a/.codegraph/codegraph.db",
             ".env",
             "deploy/.ENV.local",
             "x/tls.key",
@@ -1488,6 +1494,7 @@ mod tests {
             "a/.env.template",
             "docs/keys.md",
             "environment.rs",
+            ".codegraphrc",
             "secrets.rs",
         ] {
             assert!(!is_secret_path(p), "{p}");

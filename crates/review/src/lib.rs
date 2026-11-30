@@ -1,5 +1,6 @@
 mod agent;
 mod budget;
+mod code_index;
 pub mod command;
 mod coverage;
 mod dedup;

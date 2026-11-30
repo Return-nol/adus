@@ -24,6 +24,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::code_index::{
+    CodeIndex, IndexState, NOT_READY_TEXT, QUERY_FAILED_TEXT, SYMBOL_FETCH_LIMIT, SymbolQuery,
+    UNAVAILABLE_TEXT, render_callers, render_symbols,
+};
 use crate::prompt::truncate_with_marker;
 use crate::redact::redact_secrets;
 use crate::workspace::{PathError, RepoPath, RepoWorkspace, is_secret_path};
@@ -39,15 +43,17 @@ const GREP_MAX_CHARS: usize = 8_000;
 const GREP_CONTEXT_LINES: usize = 2;
 const GREP_MAX_FILES: usize = 20_000;
 /// Longest line `grep` prints; longer lines (minified code) are cut.
-const GREP_MAX_LINE_CHARS: usize = 500;
+pub(crate) const GREP_MAX_LINE_CHARS: usize = 500;
 const REGEX_SIZE_LIMIT: usize = 10 * 1024 * 1024;
 const LIST_MAX_ENTRIES: usize = 150;
 const LIST_MAX_CHARS: usize = 4_000;
 /// Room kept for the trailing truncation notes under a character cap.
-const NOTE_RESERVE_CHARS: usize = 300;
+pub(crate) const NOTE_RESERVE_CHARS: usize = 300;
 const LINE_TRUNCATED: &str = " [line truncated]";
 /// Longest model-supplied text (pattern, tool name, parser message) echoed back.
 const MAX_ECHO_CHARS: usize = 200;
+/// Longest symbol name `find_symbol` and `find_callers` pass to the index.
+const MAX_SYMBOL_NAME_CHARS: usize = 200;
 /// Wall-clock budget of one `grep` or `find_files` call. The 10 MB regex size limit bounds
 /// memory, not time: a large pattern can push the regex engine to its slow O(pattern × text)
 /// path, so the walk and the line loop stop when this runs out.
@@ -95,6 +101,19 @@ struct ListDirArgs {
 #[derive(Deserialize)]
 struct FindFilesArgs {
     pattern: String,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FindSymbolArgs {
+    name: String,
+    kind: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FindCallersArgs {
+    name: String,
     path: Option<String>,
 }
 
@@ -195,6 +214,11 @@ enum CacheKey {
         pattern: String,
         path: String,
     },
+    FindSymbol(SymbolQuery),
+    FindCallers {
+        name: String,
+        path: Option<String>,
+    },
 }
 
 /// Results of successful read-only calls, shared by every agent of one review. The lock is
@@ -217,6 +241,17 @@ impl ToolCache {
     /// How many fresh tool results had a secret masked.
     fn redacted(&self) -> u64 {
         self.redacted.load(Ordering::Relaxed)
+    }
+
+    /// `text` with secrets masked; a masked result is counted.
+    fn redact(&self, text: String) -> String {
+        match redact_secrets(&text) {
+            Cow::Owned(redacted) => {
+                self.redacted.fetch_add(1, Ordering::Relaxed);
+                redacted
+            }
+            Cow::Borrowed(_) => text,
+        }
     }
 
     fn get(&self, key: &CacheKey) -> Option<String> {
@@ -246,13 +281,7 @@ enum ReadOnlyCall {
 
 impl ReadOnlyCall {
     fn parse(name: &str, args: &Value) -> Result<Self, ToolError> {
-        // OpenAI hands back arguments it could not parse in this shape (see `adus_llm`).
-        if let Some(reason) = args.get("__raw_parse_error") {
-            let reason = reason.as_str().unwrap_or("malformed arguments");
-            return Err(ToolError::UnparsableArgs(excerpt(reason, MAX_ECHO_CHARS)));
-        }
-        let empty = json!({});
-        let args = if args.is_null() { &empty } else { args };
+        let args = usable_args(args)?;
         match name {
             "read_file" => parse_args("read_file", args).map(Self::ReadFile),
             "grep" => parse_args("grep", args).map(Self::Grep),
@@ -321,6 +350,93 @@ impl ReadOnlyCall {
     }
 }
 
+/// `args` as a JSON value the tools can deserialize: `null` becomes `{}`, and the shape OpenAI
+/// hands back for arguments it could not parse (see `adus_llm`) is an error.
+fn usable_args(args: &Value) -> Result<&Value, ToolError> {
+    static EMPTY: LazyLock<Value> = LazyLock::new(|| json!({}));
+    if let Some(reason) = args.get("__raw_parse_error") {
+        let reason = reason.as_str().unwrap_or("malformed arguments");
+        return Err(ToolError::UnparsableArgs(excerpt(reason, MAX_ECHO_CHARS)));
+    }
+    Ok(if args.is_null() { &EMPTY } else { args })
+}
+
+/// A parsed `find_symbol` or `find_callers` call with normalized arguments.
+enum IndexCall {
+    Symbol(SymbolQuery),
+    Callers { name: String, path: Option<String> },
+}
+
+impl IndexCall {
+    /// `None` for any other tool name.
+    fn parse(name: &str, args: &Value) -> Option<Result<Self, ToolError>> {
+        match name {
+            "find_symbol" => Some(Self::parse_symbol(args)),
+            "find_callers" => Some(Self::parse_callers(args)),
+            _ => None,
+        }
+    }
+
+    fn parse_symbol(args: &Value) -> Result<Self, ToolError> {
+        let args: FindSymbolArgs = parse_args("find_symbol", usable_args(args)?)?;
+        Ok(Self::Symbol(SymbolQuery {
+            name: symbol_name("find_symbol", &args.name)?,
+            kind: args
+                .kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(str::to_owned),
+            path: path_filter(args.path.as_deref()),
+        }))
+    }
+
+    fn parse_callers(args: &Value) -> Result<Self, ToolError> {
+        let args: FindCallersArgs = parse_args("find_callers", usable_args(args)?)?;
+        Ok(Self::Callers {
+            name: symbol_name("find_callers", &args.name)?,
+            path: path_filter(args.path.as_deref()),
+        })
+    }
+
+    fn key(&self) -> CacheKey {
+        match self {
+            Self::Symbol(query) => CacheKey::FindSymbol(query.clone()),
+            Self::Callers { name, path } => CacheKey::FindCallers {
+                name: name.clone(),
+                path: path.clone(),
+            },
+        }
+    }
+}
+
+/// The symbol name to look up: trimmed, not empty, not huge. Everything else (`-x`, `a.b(`,
+/// `x|y`) is passed on as it is; the index takes the name literally.
+fn symbol_name(tool: &'static str, name: &str) -> Result<String, ToolError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ToolError::InvalidArgs {
+            tool,
+            message: "name must not be empty".to_owned(),
+        });
+    }
+    if name.chars().count() > MAX_SYMBOL_NAME_CHARS {
+        return Err(ToolError::InvalidArgs {
+            tool,
+            message: format!("name is longer than {MAX_SYMBOL_NAME_CHARS} characters"),
+        });
+    }
+    Ok(name.to_owned())
+}
+
+/// A directory or file prefix filter: `/`-separated, no leading `./` and no trailing `/`.
+/// `None` for no filter (empty, `.` or `/`).
+fn path_filter(path: Option<&str>) -> Option<String> {
+    let path = path?.trim().replace('\\', "/");
+    let path = path.trim_start_matches("./").trim_matches('/');
+    (!path.is_empty() && path != ".").then(|| path.to_owned())
+}
+
 fn parse_args<T: DeserializeOwned>(tool: &'static str, args: &Value) -> Result<T, ToolError> {
     T::deserialize(args).map_err(|e| ToolError::InvalidArgs {
         tool,
@@ -329,6 +445,11 @@ fn parse_args<T: DeserializeOwned>(tool: &'static str, args: &Value) -> Result<T
 }
 
 static READ_ONLY_DEFS: LazyLock<Vec<ToolDef>> = LazyLock::new(read_only_defs);
+static READ_ONLY_DEFS_WITH_INDEX: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
+    let mut defs = read_only_defs();
+    defs.extend(index_defs());
+    defs
+});
 
 /// The read-only tools bound to one workspace and cache.
 #[derive(Debug)]
@@ -336,6 +457,8 @@ pub(crate) struct Toolbox {
     workspace: Arc<RepoWorkspace>,
     cache: Arc<ToolCache>,
     limits: SearchLimits,
+    /// Set when the review has a code index; then `find_symbol` and `find_callers` exist.
+    code_index: Option<Arc<CodeIndex>>,
 }
 
 impl Toolbox {
@@ -344,7 +467,22 @@ impl Toolbox {
             workspace,
             cache: Arc::new(ToolCache::default()),
             limits: SearchLimits::default(),
+            code_index: None,
         }
+    }
+
+    /// Adds `find_symbol` and `find_callers`, answered from `index`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the engine attaches the index in the next task")
+    )]
+    pub(crate) fn with_code_index(mut self, index: Arc<CodeIndex>) -> Self {
+        self.code_index = Some(index);
+        self
+    }
+
+    pub(crate) fn has_code_index(&self) -> bool {
+        self.code_index.is_some()
     }
 
     /// How many fresh tool results of this review had a secret masked.
@@ -352,14 +490,25 @@ impl Toolbox {
         self.cache.redacted()
     }
 
-    /// Definitions of `read_file`, `grep`, `list_dir` and `find_files`, in that order.
+    /// Definitions of `read_file`, `grep`, `list_dir` and `find_files`, in that order, then
+    /// `find_symbol` and `find_callers` when the review has a code index.
     pub(crate) fn read_only_tool_defs(&self) -> &[ToolDef] {
-        &READ_ONLY_DEFS
+        if self.has_code_index() {
+            &READ_ONLY_DEFS_WITH_INDEX
+        } else {
+            &READ_ONLY_DEFS
+        }
     }
 
     /// Runs one read-only tool call off the async runtime. Never panics; failures come back as
     /// `is_error` outputs.
     pub(crate) async fn execute_read_only(&self, name: &str, args: &Value) -> ToolOutput {
+        if let (Some(index), Some(parsed)) = (&self.code_index, IndexCall::parse(name, args)) {
+            return match parsed {
+                Ok(call) => self.execute_index_call(index, call).await,
+                Err(err) => ToolOutput::error(&err),
+            };
+        }
         let call = match ReadOnlyCall::parse(name, args) {
             Ok(call) => call,
             Err(err) => return ToolOutput::error(&err),
@@ -374,6 +523,58 @@ impl Toolbox {
             Ok(Err(err)) => ToolOutput::error(&err),
             Err(join) => {
                 tracing::error!(tool = name, error = %join, "read-only tool task failed");
+                ToolOutput {
+                    content: "Error: the tool failed unexpectedly; try a narrower request".into(),
+                    is_error: true,
+                }
+            }
+        }
+    }
+
+    /// Answers a `find_symbol` or `find_callers` call from the code index. An index that is
+    /// still building, failed, or cannot answer gives a plain `grep` hint, not an error, so the
+    /// agent loop carries on; those answers are not cached.
+    async fn execute_index_call(&self, index: &CodeIndex, call: IndexCall) -> ToolOutput {
+        let key = call.key();
+        if let Some(hit) = self.cache.get(&key) {
+            return ToolOutput::ok(hit);
+        }
+        match index.wait_ready().await {
+            IndexState::Ready => {}
+            IndexState::Indexing => return ToolOutput::ok(NOT_READY_TEXT.to_owned()),
+            IndexState::Unavailable(_) => return ToolOutput::ok(UNAVAILABLE_TEXT.to_owned()),
+        }
+        let workspace = Arc::clone(&self.workspace);
+        let rendered = match call {
+            IndexCall::Symbol(query) => {
+                match index.symbols(&query.name, SYMBOL_FETCH_LIMIT).await {
+                    Ok(hits) => {
+                        tokio::task::spawn_blocking(move || {
+                            render_symbols(&workspace, &query, hits)
+                        })
+                        .await
+                    }
+                    Err(err) => return index_query_failed(&err),
+                }
+            }
+            IndexCall::Callers { name, path } => match index.callers(&name).await {
+                Ok(hits) => {
+                    tokio::task::spawn_blocking(move || {
+                        render_callers(&workspace, &name, path.as_deref(), hits)
+                    })
+                    .await
+                }
+                Err(err) => return index_query_failed(&err),
+            },
+        };
+        match rendered {
+            Ok(text) => {
+                let text = self.cache.redact(text);
+                self.cache.insert(key, text.clone());
+                ToolOutput::ok(text)
+            }
+            Err(join) => {
+                tracing::error!(error = %join, "code index tool task failed");
                 ToolOutput {
                     content: "Error: the tool failed unexpectedly; try a narrower request".into(),
                     is_error: true,
@@ -433,6 +634,12 @@ impl Toolbox {
             .ok()
             .flatten()
     }
+}
+
+fn index_query_failed(err: &adus_plugins::codegraph::RunError) -> ToolOutput {
+    // The error text can hold paths from the index process, so it is logged, never shown.
+    tracing::debug!(error = %err, "code index query failed");
+    ToolOutput::ok(QUERY_FAILED_TEXT.to_owned())
 }
 
 /// The `(first, shown)` line range from the `[<path>: lines X-Y of Z]` header of a successful
@@ -513,10 +720,7 @@ fn run_cached(
         return Ok(hit);
     }
     let mut found = run_uncached(ws, &key, &target, limits)?;
-    if let Cow::Owned(redacted) = redact_secrets(&found.text) {
-        found.text = redacted;
-        cache.redacted.fetch_add(1, Ordering::Relaxed);
-    }
+    found.text = cache.redact(found.text);
     // A cut caused by load is not deterministic: a later identical call gets a fresh try.
     if !found.time_cut {
         cache.insert(key, found.text.clone());
@@ -550,6 +754,10 @@ fn run_uncached(
         )?,
         CacheKey::ListDir { .. } => ToolText::complete(list_dir(target)?),
         CacheKey::FindFiles { pattern, .. } => find_files(ws, target, pattern, limits)?,
+        // Answered by `Toolbox::execute_index_call`; a `ReadOnlyCall` never carries these keys.
+        CacheKey::FindSymbol(_) | CacheKey::FindCallers { .. } => {
+            return Err(ToolError::UnknownTool("code index tool".to_owned()));
+        }
     };
     Ok(found)
 }
@@ -716,14 +924,14 @@ fn compile_glob(pattern: &str) -> Result<GlobMatcher, ToolError> {
 }
 
 /// Output under a character cap that counts what it holds.
-struct Capped {
-    text: String,
+pub(crate) struct Capped {
+    pub(crate) text: String,
     chars: usize,
     limit: usize,
 }
 
 impl Capped {
-    fn new(limit: usize) -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Self {
             text: String::new(),
             chars: 0,
@@ -732,7 +940,7 @@ impl Capped {
     }
 
     /// Appends `line` plus a newline, or returns `false` if it would pass the cap.
-    fn push_line(&mut self, line: &str) -> bool {
+    pub(crate) fn push_line(&mut self, line: &str) -> bool {
         let len = line.chars().count() + 1;
         if self.chars + len > self.limit {
             return false;
@@ -930,7 +1138,7 @@ impl GrepSearch<'_> {
 
 /// `text` cut to `max` characters, marked when cut. Keeps model-supplied text (patterns,
 /// tool names, parser messages) and minified lines from flooding the output.
-fn excerpt(text: &str, max: usize) -> String {
+pub(crate) fn excerpt(text: &str, max: usize) -> String {
     truncate_with_marker(text, max, LINE_TRUNCATED).into_owned()
 }
 
@@ -1108,11 +1316,53 @@ fn read_only_defs() -> Vec<ToolDef> {
     ]
 }
 
+/// `find_symbol` and `find_callers`, offered only when the review has a code index.
+fn index_defs() -> Vec<ToolDef> {
+    vec![
+        tool_def(
+            "find_symbol",
+            "Find where a symbol (function, method, struct, class, trait, enum, ...) is defined, \
+             using the code index built for this checkout. The index search is fuzzy, so \
+             definitions whose name or qualified name (such as Cache::fetch) equals `name` \
+             exactly are listed first, then the other matches. Output: a header \
+             `[find_symbol `<name>`: <count> definitions]`, then per definition a row \
+             `<path>:<start>-<end> <kind> <qualified name> <signature>` and up to 40 numbered \
+             source lines. Shows at most 10 definitions and 8,000 characters, then \
+             `[... truncated: ...]`. Use grep for strings, config keys, SQL and other text.",
+            json!({
+                "name": prop("string", "Symbol name to look up, e.g. Toolbox or Cache::fetch. Taken literally."),
+                "kind": prop("string", "Only definitions of this kind, e.g. function, method, struct, class, trait, enum."),
+                "path": prop("string", "Only definitions in this directory or file, relative to the repository root.")
+            }),
+            &["name"],
+        ),
+        tool_def(
+            "find_callers",
+            "List the functions and methods that call a function or method, using the code \
+             index built for this checkout. `name` must match a definition exactly, case \
+             sensitive (qualified names such as Cache::fetch work). Output: a header \
+             `[find_callers `<name>`: <count> callers]`, then per caller a row \
+             `<path>:<line> <kind> <name>` and up to 5 numbered call-site lines (`[+N more call \
+             sites]` when there are more). Shows at most 20 callers and 8,000 characters, then \
+             `[... truncated: ...]`. Only direct calls the index resolved are listed: dynamic \
+             dispatch (trait objects, callbacks, reflection) may be missed, and type uses and \
+             imports are not calls. Use grep as the fallback and to confirm an empty answer.",
+            json!({
+                "name": prop("string", "Function or method name, e.g. normalize_key or Cache::fetch. Taken literally."),
+                "path": prop("string", "Only callers in this directory or file, relative to the repository root.")
+            }),
+            &["name"],
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::sync::Arc;
 
+    use adus_plugins::backend::{Canned, CodeIndexBackend};
+    use adus_plugins::codegraph::{CallerHit, SymbolHit};
     use serde_json::{Value, json};
 
     use super::*;
@@ -1276,6 +1526,7 @@ mod tests {
             (".env", b"TOKEN=x"),
             ("config/secrets.yml", b"x"),
             (".git/HEAD", b"ref"),
+            (".codegraph/codegraph.db", b"x"),
             ("src/a.rs", b"fn a() {}\n"),
         ]);
         assert!(
@@ -1292,6 +1543,7 @@ mod tests {
             ".env",
             "config/secrets.yml",
             ".git/HEAD",
+            ".codegraph/codegraph.db",
             "../outside.txt",
             "/etc/passwd",
             "",
@@ -1444,6 +1696,7 @@ mod tests {
             (".gitignore", b"build/\n"),
             ("build/out.rs", b"needle\n"),
             (".git/config", b"needle\n"),
+            (".codegraph/codegraph.db", b"needle\n"),
             (".env", b"needle\n"),
             ("keys/server.pem", b"needle\n"),
             ("bin.dat", b"needle\0\n"),
@@ -1453,13 +1706,26 @@ mod tests {
         let out = ok(&tb, "grep", json!({"pattern": "needle"})).await;
         assert!(out.contains(".github/ci.yml\n1> needle"), "{out}");
         assert!(out.contains("src/a.rs\n1> needle"), "{out}");
-        for hidden in ["build/", ".git/", ".env", "server.pem", "bin.dat"] {
+        for hidden in [
+            "build/",
+            ".git/",
+            ".codegraph/",
+            ".env",
+            "server.pem",
+            "bin.dat",
+        ] {
             assert!(!out.contains(hidden), "{hidden} leaked: {out}");
         }
         let out = ok(&tb, "grep", json!({"pattern": "needle", "glob": ".env"})).await;
         assert!(out.starts_with("No matches"), "{out}");
         err(&tb, "grep", json!({"pattern": "needle", "path": ".env"})).await;
         err(&tb, "grep", json!({"pattern": "needle", "path": ".git"})).await;
+        err(
+            &tb,
+            "grep",
+            json!({"pattern": "needle", "path": ".codegraph"}),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1623,6 +1889,7 @@ mod tests {
             (".env.example", b"x"),
             ("key.pem", b"x"),
             (".git/HEAD", b"x"),
+            (".codegraph/codegraph.db", b"x"),
             (".github/ci.yml", b"x"),
         ]);
         assert_eq!(
@@ -1634,6 +1901,7 @@ mod tests {
             "[src: 1 entry]\nx.rs"
         );
         err(&tb, "list_dir", json!({"path": ".git"})).await;
+        err(&tb, "list_dir", json!({"path": ".codegraph"})).await;
         err(&tb, "list_dir", json!({"path": "../"})).await;
         err(&tb, "list_dir", json!({"path": "/"})).await;
         assert!(tb.workspace.resolve_or_root("///").is_err());
@@ -1676,6 +1944,7 @@ mod tests {
             ("c.rs", b"x"),
             ("d.txt", b"x"),
             (".git/x.rs", b"x"),
+            (".codegraph/x.rs", b"x"),
             ("keys/id_rsa.rs", b"x"),
             ("build/e.rs", b"x"),
         ]);
@@ -1698,6 +1967,12 @@ mod tests {
         );
         err(&tb, "find_files", json!({"pattern": "["})).await;
         err(&tb, "find_files", json!({"pattern": "*", "path": ".git"})).await;
+        err(
+            &tb,
+            "find_files",
+            json!({"pattern": "*", "path": ".codegraph"}),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1905,5 +2180,363 @@ mod tests {
                 "{skipped}"
             );
         }
+    }
+
+    fn symbol(name: &str, qualified: &str, kind: &str, path: &str, lines: (u32, u32)) -> SymbolHit {
+        SymbolHit {
+            name: name.into(),
+            qualified_name: qualified.into(),
+            kind: kind.into(),
+            path: path.into(),
+            start_line: lines.0,
+            end_line: lines.1,
+            signature: None,
+        }
+    }
+
+    fn caller(name: &str, path: &str, start_line: u32, lines: &[u32]) -> CallerHit {
+        CallerHit {
+            name: name.into(),
+            kind: "function".into(),
+            path: path.into(),
+            start_line,
+            lines: lines.to_vec(),
+        }
+    }
+
+    const NO_WAIT: Duration = Duration::from_millis(100);
+
+    /// A toolbox over `files` whose code index answers with `canned`.
+    async fn indexed(files: &[(&str, &[u8])], canned: Canned, wait: Duration) -> Toolbox {
+        let ws = workspace(files);
+        let index = CodeIndex::start_with(
+            CodeIndexBackend::Canned(canned),
+            Arc::clone(&ws),
+            Duration::from_secs(60),
+            wait,
+        )
+        .await;
+        Toolbox::new(ws).with_code_index(index)
+    }
+
+    #[tokio::test]
+    async fn defs_include_index_tools_only_with_index() {
+        let plain = toolbox(&[]);
+        assert_eq!(plain.read_only_tool_defs().len(), 4);
+        assert!(!plain.has_code_index());
+        // Without an index the names are unknown, so a stray call fails cleanly.
+        err(&plain, "find_symbol", json!({"name": "x"})).await;
+
+        let with_index = indexed(&[], Canned::default(), NO_WAIT).await;
+        assert!(with_index.has_code_index());
+        let names: Vec<&str> = with_index
+            .read_only_tool_defs()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "read_file",
+                "grep",
+                "list_dir",
+                "find_files",
+                "find_symbol",
+                "find_callers"
+            ]
+        );
+        for def in &with_index.read_only_tool_defs()[4..] {
+            assert_portable_schema(&def.parameters);
+            assert_eq!(def.parameters["required"], json!(["name"]), "{}", def.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn find_symbol_lists_exact_matches_first_with_capped_excerpt() {
+        let body = numbered(60);
+        let canned = Canned {
+            symbols: vec![
+                symbol("toolbox", "toolbox", "function", "src/a.rs", (1, 2)),
+                symbol("toolbox", "toolbox", "function", "src/a.rs", (3, 4)),
+                symbol("Toolbox", "Toolbox", "struct", "src/a.rs", (10, 59)),
+            ],
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", body.as_bytes())], canned, NO_WAIT).await;
+        let out = ok(&tb, "find_symbol", json!({"name": "Toolbox"})).await;
+        assert!(
+            out.starts_with("[find_symbol `Toolbox`: 3 definitions]\nsrc/a.rs:10-59 struct Toolbox\n10: line 10\n"),
+            "{out}"
+        );
+        let struct_at = out.find("struct Toolbox").unwrap();
+        let first_fn_at = out.find("function toolbox").unwrap();
+        assert!(struct_at < first_fn_at, "{out}");
+        // 50 lines of the struct, 40 shown; the rest is pointed at read_file.
+        assert!(
+            out.contains("49: line 49\n[... truncated: 10 more lines;"),
+            "{out}"
+        );
+        assert!(!out.contains("50: line 50"), "{out}");
+        assert!(
+            out.contains("src/a.rs:1-2 function toolbox\n1: line 1\n2: line 2\n"),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn find_symbol_filters_by_kind_and_path_and_clamps_the_end_line() {
+        let canned = Canned {
+            symbols: vec![
+                symbol("run", "A::run", "method", "src/a.rs", (1, 3)),
+                symbol("run", "run", "function", "lib/b.rs", (1, 4)),
+            ],
+            ..Canned::default()
+        };
+        let tb = indexed(
+            &[("src/a.rs", b"one\ntwo\nthree\n"), ("lib/b.rs", b"x\n")],
+            canned,
+            NO_WAIT,
+        )
+        .await;
+        let out = ok(
+            &tb,
+            "find_symbol",
+            json!({"name": "run", "kind": "Function"}),
+        )
+        .await;
+        // The end line (4) is one past the file's last line (1).
+        assert_eq!(
+            out,
+            "[find_symbol `run`: 1 definition]\nlib/b.rs:1-1 function run\n1: x"
+        );
+        let out = ok(&tb, "find_symbol", json!({"name": "run", "path": "./src/"})).await;
+        assert_eq!(
+            out,
+            "[find_symbol `run`: 1 definition]\nsrc/a.rs:1-3 method A::run\n1: one\n2: two\n3: three"
+        );
+        let out = ok(&tb, "find_symbol", json!({"name": "run", "kind": "trait"})).await;
+        assert!(out.starts_with("No definitions of `run`"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn find_callers_lists_call_lines_and_counts_the_rest() {
+        let body = numbered(30);
+        let canned = Canned {
+            callers: vec![
+                caller("lookup", "src/a.rs", 5, &[9, 6]),
+                caller("busy", "src/a.rs", 20, &[21, 22, 23, 24, 25, 26, 27]),
+            ],
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", body.as_bytes())], canned, NO_WAIT).await;
+        let out = ok(&tb, "find_callers", json!({"name": "normalize_key"})).await;
+        assert_eq!(
+            out,
+            "[find_callers `normalize_key`: 2 callers]\n\
+             src/a.rs:5 function lookup\n6: line 6\n9: line 9\n\
+             src/a.rs:20 function busy\n21: line 21\n22: line 22\n23: line 23\n24: line 24\n25: line 25\n[+2 more call sites]"
+        );
+        let out = ok(
+            &tb,
+            "find_callers",
+            json!({"name": "normalize_key", "path": "lib"}),
+        )
+        .await;
+        assert!(out.starts_with("No callers of `normalize_key`"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn find_callers_caps_at_20_callers() {
+        let canned = Canned {
+            callers: (0..25)
+                .map(|i| caller(&format!("f{i}"), "src/a.rs", 1, &[1]))
+                .collect(),
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", b"x\n")], canned, NO_WAIT).await;
+        let out = ok(&tb, "find_callers", json!({"name": "x"})).await;
+        assert_eq!(
+            out.lines().filter(|l| l.starts_with("src/a.rs:1 ")).count(),
+            20
+        );
+        assert!(
+            out.ends_with("[... truncated: showing 20 of 25 callers; narrow with path]"),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn find_callers_matches_literal_names() {
+        let canned = Canned {
+            callers: vec![caller("lookup", "src/a.rs", 1, &[1])],
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", b"x\n")], canned, NO_WAIT).await;
+        for name in ["-x", "a.b(", "x|y"] {
+            let out = ok(&tb, "find_callers", json!({"name": name})).await;
+            assert!(
+                out.starts_with(&format!("[find_callers `{name}`: 1 caller]")),
+                "{out}"
+            );
+        }
+        for bad in ["", "   ", "\t\n"] {
+            let out = err(&tb, "find_callers", json!({"name": bad})).await;
+            assert!(out.contains("name must not be empty"), "{out}");
+            err(&tb, "find_symbol", json!({"name": bad})).await;
+        }
+        let huge = "n".repeat(5_000);
+        assert!(
+            err(&tb, "find_callers", json!({"name": huge}))
+                .await
+                .contains("longer than 200")
+        );
+        err(&tb, "find_symbol", json!({})).await;
+    }
+
+    #[tokio::test]
+    async fn code_index_drops_unsafe_paths() {
+        let canned = Canned {
+            symbols: vec![
+                symbol("a", "a", "function", "../x.rs", (1, 1)),
+                symbol("a", "a", "function", ".env", (1, 1)),
+                symbol("a", "a", "function", ".git/config", (1, 1)),
+                symbol("a", "a", "function", ".codegraph/db", (1, 1)),
+                symbol("a", "a", "function", "/etc/passwd", (1, 1)),
+                symbol("a", "a", "function", "gone.rs", (1, 1)),
+                symbol("a", "a", "function", "src/ok.rs", (1, 1)),
+            ],
+            callers: vec![
+                caller("c", "../x.rs", 1, &[1]),
+                caller("c", ".env", 1, &[1]),
+                caller("c", ".git/config", 1, &[1]),
+                caller("c", ".codegraph/db", 1, &[1]),
+                caller("c", "src/ok.rs", 1, &[1]),
+            ],
+            ..Canned::default()
+        };
+        let tb = indexed(
+            &[
+                (".env", b"TOKEN=abc\n"),
+                (".git/config", b"url = x\n"),
+                (".codegraph/db", b"binary\n"),
+                ("src/ok.rs", b"fn ok() {}\n"),
+            ],
+            canned,
+            NO_WAIT,
+        )
+        .await;
+        let out = ok(&tb, "find_symbol", json!({"name": "a"})).await;
+        assert_eq!(
+            out,
+            "[find_symbol `a`: 1 definition]\nsrc/ok.rs:1-1 function a\n1: fn ok() {}"
+        );
+        let out = ok(&tb, "find_callers", json!({"name": "a"})).await;
+        assert_eq!(
+            out,
+            "[find_callers `a`: 1 caller]\nsrc/ok.rs:1 function c\n1: fn ok() {}"
+        );
+    }
+
+    #[tokio::test]
+    async fn find_symbol_waits_then_reports_not_ready() {
+        let canned = Canned {
+            symbols: vec![symbol("a", "a", "function", "src/a.rs", (1, 1))],
+            index_delay: Duration::from_secs(60),
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", b"x\n")], canned, Duration::from_millis(50)).await;
+        let started = Instant::now();
+        let out = ok(&tb, "find_symbol", json!({"name": "a"})).await;
+        assert_eq!(
+            out,
+            "The code index is still being built; use grep or find_files for now."
+        );
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        let out = ok(&tb, "find_callers", json!({"name": "a"})).await;
+        assert!(
+            out.starts_with("The code index is still being built"),
+            "{out}"
+        );
+        assert_eq!(tb.cache.hits(), 0, "a not-ready answer is not cached");
+    }
+
+    #[tokio::test]
+    async fn find_symbol_waits_for_an_index_that_finishes_in_time() {
+        let canned = Canned {
+            symbols: vec![symbol("a", "a", "function", "src/a.rs", (1, 1))],
+            index_delay: Duration::from_millis(100),
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", b"x\n")], canned, Duration::from_secs(30)).await;
+        let out = ok(&tb, "find_symbol", json!({"name": "a"})).await;
+        assert!(out.starts_with("[find_symbol `a`: 1 definition]"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn find_symbol_reports_unavailable_after_failure_and_timeout() {
+        let failed = Canned {
+            index_result: Err("boom at /secret/path".into()),
+            ..Canned::default()
+        };
+        let tb = indexed(&[], failed, NO_WAIT).await;
+        for (name, args) in [
+            ("find_symbol", json!({"name": "a"})),
+            ("find_callers", json!({"name": "a"})),
+        ] {
+            let out = ok(&tb, name, args).await;
+            assert_eq!(
+                out,
+                "The code index is unavailable for this review; use grep."
+            );
+        }
+
+        // A build slower than its time cap is unavailable too, not "still building".
+        let ws = workspace(&[]);
+        let slow = Canned {
+            index_delay: Duration::from_secs(60),
+            ..Canned::default()
+        };
+        let index = CodeIndex::start_with(
+            CodeIndexBackend::Canned(slow),
+            Arc::clone(&ws),
+            Duration::from_millis(50),
+            Duration::from_secs(30),
+        )
+        .await;
+        let tb = Toolbox::new(ws).with_code_index(index);
+        let out = ok(&tb, "find_symbol", json!({"name": "a"})).await;
+        assert!(out.starts_with("The code index is unavailable"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn index_output_is_redacted_and_cached() {
+        let body = format!("fn a() {{\n    let key = \"{FAKE_AWS_KEY}\";\n}}\n");
+        let canned = Canned {
+            symbols: vec![symbol("a", "a", "function", "src/a.rs", (1, 3))],
+            callers: vec![caller("c", "src/a.rs", 1, &[2])],
+            ..Canned::default()
+        };
+        let tb = indexed(&[("src/a.rs", body.as_bytes())], canned, NO_WAIT).await;
+        let first = ok(&tb, "find_symbol", json!({"name": "a"})).await;
+        assert!(
+            first.contains("2:     let key = \"[REDACTED]\";"),
+            "{first}"
+        );
+        assert!(!first.contains(FAKE_AWS_KEY), "{first}");
+        assert_eq!(tb.redacted_outputs(), 1);
+        assert_eq!(tb.cache.hits(), 0);
+
+        // Same call with the same normalized arguments: answered from the cache.
+        let again = ok(&tb, "find_symbol", json!({"name": " a ", "path": "./"})).await;
+        assert_eq!(again, first);
+        assert_eq!(tb.cache.hits(), 1);
+        assert_eq!(tb.redacted_outputs(), 1);
+
+        let callers = ok(&tb, "find_callers", json!({"name": "a"})).await;
+        assert!(
+            callers.contains("2: let key = \"[REDACTED]\";"),
+            "{callers}"
+        );
+        assert!(!callers.contains(FAKE_AWS_KEY), "{callers}");
     }
 }
