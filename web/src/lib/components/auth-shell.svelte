@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import BrandMark from '#lib/components/brand-mark.svelte';
+	import ThemeToggle from '#lib/components/theme-toggle.svelte';
 	import { cn } from '#lib/utils.js';
 
 	// Signed-out pages: dot-grid backdrop with a soft orange glow, the brand lockup and one card for the form.
@@ -22,6 +23,10 @@
 	const glowClass =
 		'size-[30rem] -translate-1/2 rounded-full bg-primary/10 blur-[110px] dark:bg-primary/13';
 </script>
+
+<div class="fixed top-4 right-4 z-20">
+	<ThemeToggle compact />
+</div>
 
 <div
 	class="relative isolate flex min-h-screen flex-col items-center justify-center overflow-hidden px-4 py-12 sm:px-6"

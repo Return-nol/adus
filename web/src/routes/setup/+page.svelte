@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, errorMessage } from '#lib/api.js';
 	import { HOME_PATH, setUser, type User } from '#lib/session.svelte.js';
@@ -25,16 +24,6 @@
 		{ label: 'Passwords match', met: password.length > 0 && password === confirm }
 	]);
 	const ready = $derived(checks.every((c) => c.met));
-
-	// Setup only exists until the first admin is created.
-	onMount(async () => {
-		try {
-			const status = await api<{ needs_setup: boolean }>('GET', '/auth/status');
-			if (!status.needs_setup) await goto('/login', { replace: true });
-		} catch {
-			// Server unreachable: the form's own error message covers it on submit.
-		}
-	});
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
