@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import FormCard from './form-card.svelte';
 	import PasswordChecks from '#lib/components/password-checks.svelte';
@@ -35,7 +35,7 @@
 			if (e instanceof ApiError && e.code === 'invalid_current_password')
 				currentError = 'The current password is incorrect.';
 			else if (e instanceof ApiError && e.code === 'validation_error') formError = e.message;
-			else toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			else toastError(e);
 		} finally {
 			busy = false;
 		}

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import type { User } from '#lib/session.svelte.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -12,10 +12,6 @@
 	let password = $state('');
 	let busy = $state(false);
 
-	$effect(() => {
-		if (open) password = '';
-	});
-
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		if (!user) return;
@@ -25,7 +21,7 @@
 			open = false;
 			toast.success('Password reset');
 		} catch (e) {
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			busy = false;
 		}
@@ -33,7 +29,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={() => (password = '')}>
 		<Dialog.Header>
 			<Dialog.Title>Reset password for {user?.email}</Dialog.Title>
 			<Dialog.Description>Their other sessions are signed out.</Dialog.Description>

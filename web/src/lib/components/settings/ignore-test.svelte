@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
@@ -32,7 +31,7 @@
 			tested = { outcome: await api<Outcome>('POST', '/settings/ignore-test', { path }), against };
 		} catch (e) {
 			tested = null;
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			testing = false;
 		}

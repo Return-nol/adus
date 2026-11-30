@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -19,15 +19,11 @@
 	let secret = $state('');
 	let busy = $state(false);
 
-	// Reset when the dialog opens; the secret is also dropped whenever it closes (saved, failed or cancelled).
-	$effect(() => {
-		if (!open) {
-			secret = '';
-			return;
-		}
+	// Runs as the dialog opens; the secret is also dropped whenever it closes (saved, failed or cancelled).
+	function reset() {
 		label = aiKey?.label ?? '';
 		secret = '';
-	});
+	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -45,7 +41,7 @@
 			toast.success(aiKey ? 'Key updated' : 'Key added');
 			onsaved();
 		} catch (e) {
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			busy = false;
 		}
@@ -53,7 +49,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset} onCloseAutoFocus={() => (secret = '')}>
 		<Dialog.Header>
 			<Dialog.Title>{aiKey ? `Edit key ${aiKey.label}` : 'Add key'}</Dialog.Title>
 			{#if aiKey}

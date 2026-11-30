@@ -31,7 +31,7 @@
 	import { toast } from 'svelte-sonner';
 	import RiArrowDownSLine from 'remixicon-svelte/icons/arrow-down-s-line';
 	import RiLoader3Line from 'remixicon-svelte/icons/loader-3-line';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -65,12 +65,8 @@
 	let loadingModels = $state(false);
 	let busy = $state(false);
 
-	// Reset the form each time the dialog opens, and drop any entered API key on close.
-	$effect(() => {
-		if (!open) {
-			apiKey = '';
-			return;
-		}
+	// Reset the form each time the dialog opens; any entered API key is also dropped on close.
+	function reset() {
 		kind = provider?.kind ?? 'openai';
 		name = provider?.name ?? '';
 		baseUrl = provider?.base_url ?? '';
@@ -81,7 +77,7 @@
 		tested = false;
 		testing = false;
 		loadingModels = false;
-	});
+	}
 
 	const shownKind = $derived(provider?.kind ?? kind);
 	// A saved key is only ever sent to the saved base URL: a new URL needs the key again.
@@ -127,7 +123,7 @@
 			toast.success(`Connected — ${models.length} model${models.length === 1 ? '' : 's'} loaded`);
 		} catch (e) {
 			resetConnection();
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			testing = false;
 		}
@@ -192,7 +188,7 @@
 			toast.success(provider ? 'Provider updated' : 'Provider added');
 			onsaved();
 		} catch (e) {
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			busy = false;
 		}
@@ -289,7 +285,7 @@
 {/snippet}
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset} onCloseAutoFocus={() => (apiKey = '')}>
 		<Dialog.Header>
 			<Dialog.Title>{provider ? `Edit ${provider.name}` : 'Add provider'}</Dialog.Title>
 			<Dialog.Description>

@@ -16,7 +16,7 @@
 
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, errorMessage } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -42,14 +42,13 @@
 	let busy = $state(false);
 
 	// Reset the form each time the dialog opens.
-	$effect(() => {
-		if (!open) return;
+	function reset() {
 		kind = 'github';
 		name = '';
 		orgOrOwner = '';
 		token = '';
 		error = '';
-	});
+	}
 
 	const kindLabel = { azure_devops: 'Azure DevOps', github: 'GitHub' };
 	const shownKind = $derived(connection?.kind ?? kind);
@@ -81,7 +80,7 @@
 			onsaved(webhookErrors);
 		} catch (e) {
 			// 422 token_invalid and friends: show inline and keep the dialog open.
-			error = e instanceof ApiError ? e.message : 'Could not reach the server';
+			error = errorMessage(e);
 		} finally {
 			busy = false;
 		}
@@ -89,7 +88,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset}>
 		<Dialog.Header>
 			<Dialog.Title>
 				{connection ? `Rotate PAT for ${connection.name}` : 'Add connection'}

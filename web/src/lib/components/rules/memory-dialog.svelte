@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, ApiError, toastError } from '#lib/api.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -99,7 +99,7 @@
 			onsaved();
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'validation_error') form.error = e.message;
-			else toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			else toastError(e);
 		} finally {
 			busy = false;
 		}

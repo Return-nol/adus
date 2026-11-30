@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, toastError } from '#lib/api.js';
 	import type { User } from '#lib/session.svelte.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -22,13 +22,12 @@
 	let busy = $state(false);
 
 	// Reset the form each time the dialog opens.
-	$effect(() => {
-		if (!open) return;
+	function reset() {
 		email = user?.email ?? '';
 		password = '';
 		role = user?.role ?? 'user';
 		githubLogin = user?.github_login ?? '';
-	});
+	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -44,7 +43,7 @@
 			toast.success(user ? 'User updated' : 'User created');
 			onsaved();
 		} catch (e) {
-			toast.error(e instanceof ApiError ? e.message : 'Could not reach the server');
+			toastError(e);
 		} finally {
 			busy = false;
 		}
@@ -52,7 +51,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset}>
 		<Dialog.Header>
 			<Dialog.Title>{user ? `Edit ${user.email}` : 'Add user'}</Dialog.Title>
 		</Dialog.Header>

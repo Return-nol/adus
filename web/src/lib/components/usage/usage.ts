@@ -1,5 +1,6 @@
 import {
 	endOfMonth,
+	parseDate,
 	startOfMonth,
 	today,
 	type CalendarDate,
@@ -75,3 +76,19 @@ function lastDays(n: number): Range {
 
 export const sameDay = (a: DateValue, b: DateValue) => a.compare(b) === 0;
 export const isoDay = (d: DateValue) => d.toString().slice(0, 10);
+
+/**
+ * The `from` / `to` URL params as a range; this month when either is missing or invalid, when
+ * `from` is after `to`, or when the span is over the server's 366-day limit.
+ */
+export function rangeFromParams(params: URLSearchParams): Range {
+	try {
+		const start = parseDate(params.get('from') ?? '');
+		const end = parseDate(params.get('to') ?? '');
+		if (start.compare(end) <= 0 && end.compare(start.add({ days: 365 })) <= 0)
+			return { start, end };
+	} catch {
+		// Not a YYYY-MM-DD date: fall through to the default.
+	}
+	return thisMonth();
+}

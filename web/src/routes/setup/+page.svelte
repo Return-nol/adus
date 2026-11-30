@@ -1,7 +1,6 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, errorMessage } from '#lib/api.js';
 	import { HOME_PATH, setUser, type User } from '#lib/session.svelte.js';
 	import AuthShell from '#lib/components/auth-shell.svelte';
 	import PasswordChecks from '#lib/components/password-checks.svelte';
@@ -26,16 +25,6 @@
 	]);
 	const ready = $derived(checks.every((c) => c.met));
 
-	// Setup only exists until the first admin is created.
-	onMount(async () => {
-		try {
-			const status = await api<{ needs_setup: boolean }>('GET', '/auth/status');
-			if (!status.needs_setup) await goto('/login', { replace: true });
-		} catch {
-			// Server unreachable: the form's own error message covers it on submit.
-		}
-	});
-
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		if (!ready || busy) return;
@@ -46,7 +35,7 @@
 			setUser(await api<User>('POST', '/auth/setup', { email, password }));
 			await goto(HOME_PATH, { replace: true });
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Could not reach the server';
+			error = errorMessage(e);
 		} finally {
 			busy = false;
 		}

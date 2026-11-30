@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { api, ApiError } from '#lib/api.js';
+	import { api, errorMessage } from '#lib/api.js';
 	import type { Connection } from '#lib/components/connection-dialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -53,19 +53,19 @@
 			remote = await api<RemoteRepo[]>('GET', `/connections/${connection.id}/remote-repos`);
 		} catch (e) {
 			remote = [];
-			loadError = e instanceof ApiError ? e.message : 'Could not reach the server';
+			loadError = errorMessage(e);
 		} finally {
 			loading = false;
 		}
 	}
 
-	$effect(() => {
-		if (!open) return;
+	// Runs as the dialog opens (its content mounts then).
+	function reset() {
 		picked = [];
 		failures = [];
 		pickerOpen = false;
 		loadRemote();
-	});
+	}
 
 	// Adds one by one so a failing repo (e.g. webhook_failed) does not block the others.
 	async function addPicked() {
@@ -80,7 +80,7 @@
 				await api('POST', '/repositories', { connection_id: connection.id, external_id: id });
 				added++;
 			} catch (e) {
-				const why = e instanceof ApiError ? e.message : 'Could not reach the server';
+				const why = errorMessage(e);
 				failures.push(`${repo?.display_name ?? id}: ${why}`);
 			}
 		}
@@ -96,7 +96,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset}>
 		<Dialog.Header>
 			<Dialog.Title>Add repositories from {connection?.name}</Dialog.Title>
 			<Dialog.Description>A webhook is registered for each repository you add.</Dialog.Description>
@@ -173,7 +173,7 @@
 		{/if}
 		{#if failures.length}
 			<ul class="space-y-1 text-sm text-destructive" role="alert">
-				{#each failures as failure}<li>{failure}</li>{/each}
+				{#each failures as failure (failure)}<li>{failure}</li>{/each}
 			</ul>
 		{/if}
 		<Dialog.Footer>
