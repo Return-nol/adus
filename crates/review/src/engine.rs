@@ -71,7 +71,7 @@ pub const VALIDATE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Cap of the per-review code index build. It runs beside the review, so it must end well before
 /// the review's own budget.
-pub const CODEGRAPH_INDEX_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub const CODEGRAPH_INDEX_TIMEOUT: Duration = adus_plugins::codegraph::CODEGRAPH_INDEX_TIMEOUT;
 const _: () = assert!(CODEGRAPH_INDEX_TIMEOUT.as_secs() < REVIEW_TIMEOUT.as_secs());
 
 /// Summary note when the clone failed (not for auth) and the review saw only the diff.

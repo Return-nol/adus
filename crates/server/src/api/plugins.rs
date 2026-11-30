@@ -74,9 +74,7 @@ async fn list(
     _admin: AdminUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PluginJson>>, ApiError> {
-    let rows = plugins::list(&state.db)
-        .await
-        .map_err(|_| ApiError::internal())?;
+    let rows = plugins::list(&state.db).await?;
     Ok(Json(
         rows.iter()
             .filter_map(|row| PluginJson::of(&state.plugins, row))
@@ -94,8 +92,7 @@ async fn set_enabled(
 ) -> Result<Json<PluginJson>, ApiError> {
     let plugin = PluginId::parse(&id).ok_or_else(ApiError::not_found)?;
     let row = plugins::set_enabled(&state.db, plugin.as_str(), body.enabled)
-        .await
-        .map_err(|_| ApiError::internal())?
+        .await?
         .ok_or_else(ApiError::not_found)?;
     if row.enabled {
         state.plugins.reconcile(plugin, true, Trigger::Toggle);
