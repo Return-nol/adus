@@ -1,4 +1,5 @@
 // The Settings page's form model: API shape, form shape, conversions and client validation.
+import { api } from '#lib/api.js';
 
 export type ReviewMode = 'generalist' | 'specialists';
 export type CuratorEffort = 'low' | 'medium' | 'high';
@@ -196,4 +197,18 @@ export function toPayload(form: SettingsForm, saved: Settings) {
 		...(ignoreChanged(form, saved) ? { ignore_paths: lines(form.ignoreText) } : {}),
 		ignored_title_keywords: form.keywords
 	};
+}
+
+/**
+ * Changes a few settings without the form: `PUT /settings` requires the default provider and the
+ * two limits, so the current ones are fetched and sent back alongside `patch`.
+ */
+export async function putSettings(patch: Record<string, unknown>): Promise<Settings> {
+	const current = await api<Settings>('GET', '/settings');
+	return api<Settings>('PUT', '/settings', {
+		default_provider_id: current.default_provider_id,
+		max_files_per_review: current.max_files_per_review,
+		max_patch_lines_per_file: current.max_patch_lines_per_file,
+		...patch
+	});
 }
