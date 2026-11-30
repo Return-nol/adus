@@ -93,6 +93,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adus-plugins"
+version = "0.2.0"
+
+[[package]]
 name = "adus-queue"
 version = "0.2.0"
 dependencies = [
