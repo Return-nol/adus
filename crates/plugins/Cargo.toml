@@ -12,3 +12,15 @@ workspace = true
 test-support = []
 
 [dependencies]
+flate2.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true

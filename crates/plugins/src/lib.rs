@@ -1,4 +1,6 @@
 //! Plugin opsional yang diaktifkan admin (pertama: codegraph).
 
 pub mod catalog;
+pub mod codegraph;
+pub mod install;
 pub mod status;
