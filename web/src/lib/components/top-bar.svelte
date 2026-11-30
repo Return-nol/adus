@@ -19,6 +19,7 @@
 	import RiGroupLine from 'remixicon-svelte/icons/group-line';
 	import RiLogoutBoxRLine from 'remixicon-svelte/icons/logout-box-r-line';
 	import RiMenuLine from 'remixicon-svelte/icons/menu-line';
+	import RiPlugLine from 'remixicon-svelte/icons/plug-line';
 	import RiPulseLine from 'remixicon-svelte/icons/pulse-line';
 	import RiRobot2Line from 'remixicon-svelte/icons/robot-2-line';
 	import RiRulerLine from 'remixicon-svelte/icons/ruler-line';
@@ -42,6 +43,12 @@
 			href: '/settings',
 			description: 'Review engine, budgets & exclusions',
 			icon: RiSettings3Line
+		},
+		{
+			label: 'Plugins',
+			href: '/plugins',
+			description: 'Optional add-ons for review agents',
+			icon: RiPlugLine
 		},
 		{ label: 'Users', href: '/users', description: 'Access & roles', icon: RiGroupLine },
 		{
