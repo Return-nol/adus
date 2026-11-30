@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use adus_plugins::install::{InstallError, InstallRequest, cleanup, install, installed_entrypoint};
+use adus_plugins::install::{
+    InstallError, InstallRequest, cleanup, install, installed_entrypoint, remove_installed,
+};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
@@ -520,4 +522,35 @@ fn cleanup_removes_unmarked_current_version() {
 fn cleanup_tolerates_missing_plugin_dir() {
     let dir = tempfile::tempdir().unwrap();
     assert!(cleanup(&dir.path().join("absent"), "1.6.7").is_ok());
+}
+
+#[tokio::test]
+async fn a_marked_broken_install_is_replaced_only_after_it_is_removed() {
+    let setup = Setup::new();
+    let broken = setup.plugin_dir.path().join(VERSION).join("top/bin");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("tool"), b"broken").unwrap();
+    std::fs::write(setup.plugin_dir.path().join(VERSION).join(MARKER), b"").unwrap();
+
+    let body = good_archive();
+    let sha = sha256_hex(&body);
+    let server = serve(body).await;
+
+    // `finalize` keeps a marked `<version>/`, so the fresh download is discarded.
+    let kept = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&kept).unwrap(), b"broken");
+
+    remove_installed(setup.plugin_dir.path(), VERSION).unwrap();
+    remove_installed(setup.plugin_dir.path(), VERSION).expect("absent is fine");
+    let fresh = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&fresh).unwrap(),
+        b"#!/bin/sh
+echo 1.6.7
+"
+    );
 }

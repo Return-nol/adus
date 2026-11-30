@@ -145,7 +145,7 @@ impl ToolOutput {
 /// contains absolute paths.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ToolError {
-    #[error("unknown tool `{0}`; available tools: read_file, grep, list_dir, find_files")]
+    #[error("unknown tool `{0}`; call only the tools you were given")]
     UnknownTool(String),
     #[error(
         "the arguments are not valid JSON ({0}); resend the call with a JSON object that matches the tool schema"
@@ -454,11 +454,13 @@ static READ_ONLY_DEFS_WITH_INDEX: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
 /// The read-only tools bound to one workspace and cache.
 #[derive(Debug)]
 pub(crate) struct Toolbox {
+    /// Set when the review has a code index; then `find_symbol` and `find_callers` exist.
+    /// Declared before `workspace` on purpose: fields drop in order, so the index stops its
+    /// build before this toolbox lets go of the clone (the build task also holds the clone).
+    code_index: Option<Arc<CodeIndex>>,
     workspace: Arc<RepoWorkspace>,
     cache: Arc<ToolCache>,
     limits: SearchLimits,
-    /// Set when the review has a code index; then `find_symbol` and `find_callers` exist.
-    code_index: Option<Arc<CodeIndex>>,
 }
 
 impl Toolbox {
@@ -2342,8 +2344,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn find_callers_says_when_the_index_list_may_be_cut() {
-        // The index returns at most 20 callers and does not say whether it cut the list.
+    async fn find_callers_says_when_the_index_list_was_cut() {
+        // The index's 20-row limit also counts rows Adus drops, so only its `truncated` flag
+        // says whether the list was cut, never the number of rows kept.
         let callers = |n: usize| -> Vec<CallerHit> {
             (0..n)
                 .map(|i| {
@@ -2352,11 +2355,51 @@ mod tests {
                 })
                 .collect()
         };
-        let files: &[(&str, &[u8])] = &[("src/a.rs", b"x\n"), ("lib/a.rs", b"x\n")];
+        let files: &[(&str, &[u8])] = &[
+            (
+                "src/a.rs", b"x
+",
+            ),
+            (
+                "lib/a.rs", b"x
+",
+            ),
+        ];
         let capped_note =
             "[the index lists at most 20 callers; more may exist; use grep to see all]";
 
-        let full = indexed(
+        // Cut, but fewer than 20 rows survived the filtering.
+        let cut = indexed(
+            files,
+            Canned {
+                callers: callers(5),
+                callers_truncated: true,
+                ..Canned::default()
+            },
+            NO_WAIT,
+        )
+        .await;
+        let out = ok(&cut, "find_callers", json!({"name": "x"})).await;
+        assert!(out.starts_with("[find_callers `x`: 5 callers]"), "{out}");
+        assert!(out.ends_with(capped_note), "{out}");
+
+        // A path filter runs on that cut list, and the answer says so.
+        let out = ok(&cut, "find_callers", json!({"name": "x", "path": "lib"})).await;
+        assert!(out.starts_with("[find_callers `x`: 2 callers]"), "{out}");
+        assert!(
+            out.ends_with(
+                "[path filter applied to the index's first 20 callers; others may exist; use grep]"
+            ),
+            "{out}"
+        );
+        let out = ok(&cut, "find_callers", json!({"name": "x", "path": "docs"})).await;
+        assert_eq!(
+            out,
+            "No callers of `x` under `docs` among the first 20 callers the code index lists; others may exist. Use grep to confirm."
+        );
+
+        // Twenty rows that the index did not cut are a complete list.
+        let whole = indexed(
             files,
             Canned {
                 callers: callers(20),
@@ -2365,42 +2408,45 @@ mod tests {
             NO_WAIT,
         )
         .await;
-        let out = ok(&full, "find_callers", json!({"name": "x"})).await;
+        let out = ok(&whole, "find_callers", json!({"name": "x"})).await;
         assert!(out.starts_with("[find_callers `x`: 20 callers]"), "{out}");
-        assert!(out.ends_with(capped_note), "{out}");
-
-        // A path filter runs on that cut list, and the answer says so.
-        let out = ok(&full, "find_callers", json!({"name": "x", "path": "lib"})).await;
-        assert!(out.starts_with("[find_callers `x`: 2 callers]"), "{out}");
-        assert!(
-            out.ends_with(
-                "[path filter applied to the index's first 20 callers; others may exist; use grep]"
-            ),
-            "{out}"
-        );
-        let out = ok(&full, "find_callers", json!({"name": "x", "path": "docs"})).await;
-        assert_eq!(
-            out,
-            "No callers of `x` under `docs` among the first 20 callers the code index lists; others may exist. Use grep to confirm."
-        );
-
-        let short = indexed(
-            files,
-            Canned {
-                callers: callers(19),
-                ..Canned::default()
-            },
-            NO_WAIT,
-        )
-        .await;
-        let out = ok(&short, "find_callers", json!({"name": "x"})).await;
-        assert!(out.starts_with("[find_callers `x`: 19 callers]"), "{out}");
         assert!(!out.contains("may exist"), "{out}");
-        let out = ok(&short, "find_callers", json!({"name": "x", "path": "docs"})).await;
+        let out = ok(&whole, "find_callers", json!({"name": "x", "path": "docs"})).await;
         assert!(
             out.starts_with("No callers of `x` found by the code index."),
             "{out}"
         );
+    }
+
+    #[tokio::test]
+    async fn index_names_and_kinds_are_clipped() {
+        let huge = "n".repeat(5_000);
+        let def = symbol(&huge, &huge, &huge, "src/a.rs", (1, 1));
+        let mut call = caller(&huge, "src/a.rs", 1, &[1]);
+        call.kind = huge.clone();
+        let canned = Canned {
+            symbols: vec![def],
+            callers: vec![call],
+            ..Canned::default()
+        };
+        let tb = indexed(
+            &[(
+                "src/a.rs", b"x
+",
+            )],
+            canned,
+            NO_WAIT,
+        )
+        .await;
+        for (tool, shown) in [
+            ("find_symbol", "1 definition"),
+            ("find_callers", "1 caller"),
+        ] {
+            let out = ok(&tb, tool, json!({"name": "n"})).await;
+            assert!(out.contains(shown), "{out}");
+            assert!(!out.contains("showing 0"), "{out}");
+            assert!(out.chars().count() < 1_500, "{} chars", out.chars().count());
+        }
     }
 
     #[tokio::test]

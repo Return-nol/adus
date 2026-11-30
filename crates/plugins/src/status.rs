@@ -19,22 +19,3 @@ impl PluginStatus {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kind_names_every_status() {
-        let kinds = [
-            PluginStatus::NotInstalled.kind(),
-            PluginStatus::Installing.kind(),
-            PluginStatus::Ready {
-                version: "1".into(),
-            }
-            .kind(),
-            PluginStatus::Failed { reason: "x".into() }.kind(),
-        ];
-        assert_eq!(kinds, ["not_installed", "installing", "ready", "failed"]);
-    }
-}

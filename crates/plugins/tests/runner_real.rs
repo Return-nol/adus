@@ -72,7 +72,8 @@ async fn indexes_and_queries_the_sample_repo() {
         .callers(&root, &scratch, "normalize_key")
         .await
         .expect("callers");
-    let mut names: Vec<&str> = callers.iter().map(|c| c.name.as_str()).collect();
+    assert!(!callers.truncated);
+    let mut names: Vec<&str> = callers.hits.iter().map(|c| c.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["insert", "lookup"]);
 
@@ -81,6 +82,7 @@ async fn indexes_and_queries_the_sample_repo() {
         .await
         .expect("callers");
     let names: Vec<(&str, &str)> = trait_callers
+        .hits
         .iter()
         .map(|c| (c.name.as_str(), c.path.as_str()))
         .collect();
@@ -90,7 +92,7 @@ async fn indexes_and_queries_the_sample_repo() {
         .callers(&root, &scratch, "nosuchsymbol")
         .await
         .expect("unknown symbol");
-    assert!(unknown.is_empty());
+    assert!(unknown.hits.is_empty() && !unknown.truncated);
 
     // Tidak ada hook git yang dipasang (CODEGRAPH_FORCE_WATCH).
     assert!(!root.join(".git/hooks/post-commit").exists());

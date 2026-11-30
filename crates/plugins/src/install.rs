@@ -316,6 +316,16 @@ pub fn installed_entrypoint(plugin_dir: &Path, version: &str, entrypoint: &str) 
     Some(top.path().join(entrypoint))
 }
 
+/// Hapus `<version>/` (tanpa peduli marker); tidak ada = sukses. Dipakai sebelum memasang ulang
+/// instalasi bermarker yang gagal smoke test: `finalize` selalu mempertahankan `<version>/` yang
+/// bermarker, jadi tanpa ini instalasi rusak tidak pernah tergantikan.
+pub fn remove_installed(plugin_dir: &Path, version: &str) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(plugin_dir.join(version)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// Hapus versi lain, `<keep_version>/` tanpa marker, dan sisa `.staging-*`.
 pub fn cleanup(plugin_dir: &Path, keep_version: &str) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(plugin_dir) {

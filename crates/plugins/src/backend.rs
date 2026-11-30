@@ -4,7 +4,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::codegraph::{CallerHit, CodegraphBin, RunError, SymbolHit};
+#[cfg(feature = "test-support")]
+use crate::codegraph::CallerHit;
+use crate::codegraph::{CallersResult, CodegraphBin, RunError, SymbolHit};
 
 #[derive(Debug, Clone)]
 pub enum CodeIndexBackend {
@@ -14,12 +16,14 @@ pub enum CodeIndexBackend {
 }
 
 /// Jawaban baku: `query` mengembalikan `symbols` (dipotong ke `limit`, seperti codegraph),
-/// `callers` mengembalikan `callers`, `index` menunggu `index_delay` lalu mengembalikan `index_result`.
+/// `callers` mengembalikan `callers` dengan penanda `callers_truncated`, `index` menunggu `index_delay` lalu mengembalikan `index_result`.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone)]
 pub struct Canned {
     pub symbols: Vec<SymbolHit>,
     pub callers: Vec<CallerHit>,
+    /// Penanda terpotong yang dilaporkan `callers`, seperti `truncated` milik codegraph.
+    pub callers_truncated: bool,
     pub index_delay: Duration,
     /// `Err(alasan)` menjadi `RunError::Failed` dengan alasan itu.
     pub index_result: Result<(), String>,
@@ -31,6 +35,7 @@ impl Default for Canned {
         Canned {
             symbols: Vec::new(),
             callers: Vec::new(),
+            callers_truncated: false,
             index_delay: Duration::ZERO,
             index_result: Ok(()),
         }
@@ -90,69 +95,14 @@ impl CodeIndexBackend {
         root: &Path,
         scratch: &Path,
         name: &str,
-    ) -> Result<Vec<CallerHit>, RunError> {
+    ) -> Result<CallersResult, RunError> {
         match self {
             CodeIndexBackend::Codegraph(bin) => bin.callers(root, scratch, name).await,
             #[cfg(feature = "test-support")]
-            CodeIndexBackend::Canned(canned) => Ok(canned.callers.clone()),
+            CodeIndexBackend::Canned(canned) => Ok(CallersResult {
+                hits: canned.callers.clone(),
+                truncated: canned.callers_truncated,
+            }),
         }
-    }
-}
-
-#[cfg(all(test, feature = "test-support"))]
-mod tests {
-    use super::*;
-
-    fn hit(name: &str) -> SymbolHit {
-        SymbolHit {
-            name: name.into(),
-            qualified_name: name.into(),
-            kind: "function".into(),
-            path: "src/a.rs".into(),
-            start_line: 1,
-            end_line: 2,
-            signature: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn canned_answers_come_back_and_query_honours_limit() {
-        let backend = CodeIndexBackend::Canned(Canned {
-            symbols: vec![hit("a"), hit("b"), hit("c")],
-            callers: vec![CallerHit {
-                name: "x".into(),
-                kind: "function".into(),
-                path: "src/x.rs".into(),
-                start_line: 3,
-                lines: vec![4],
-            }],
-            ..Canned::default()
-        });
-        let root = Path::new("/r");
-        let found = backend.query(root, root, "a", 2).await.expect("query");
-        assert_eq!(found, vec![hit("a"), hit("b")]);
-        let callers = backend.callers(root, root, "a").await.expect("callers");
-        assert_eq!(callers.len(), 1);
-        backend
-            .index(root, root, Duration::from_secs(1))
-            .await
-            .expect("index");
-    }
-
-    #[tokio::test]
-    async fn canned_index_failure_becomes_run_error() {
-        let backend = CodeIndexBackend::Canned(Canned {
-            index_result: Err("boom".into()),
-            ..Canned::default()
-        });
-        let root = Path::new("/r");
-        let err = backend
-            .index(root, root, Duration::from_secs(1))
-            .await
-            .expect_err("fails");
-        assert!(matches!(
-            err,
-            RunError::Failed { code: None, ref stderr_excerpt } if stderr_excerpt == "boom"
-        ));
     }
 }

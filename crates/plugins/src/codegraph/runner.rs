@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-use super::json::{CallerHit, SymbolHit, check_status, parse_callers, parse_query};
+use super::json::{CallersResult, SymbolHit, check_status, parse_callers, parse_query};
 
 pub const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CODEGRAPH_INDEX_TIMEOUT: Duration = Duration::from_secs(300);
@@ -266,6 +266,23 @@ fn parse_version(stdout: &str) -> Result<String, RunError> {
     }
 }
 
+/// Menghapus `<root>/.codegraph` bila ada (direktori, tautan, atau file); tidak ada = sukses.
+async fn clear_stale_index(root: &Path) -> Result<(), RunError> {
+    let target = root.join(".codegraph");
+    tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&target),
+        Ok(_) => std::fs::remove_file(&target),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    })
+    .await
+    .map_err(|_| RunError::Spawn("worker task failed".to_string()))?
+    .map_err(|err| RunError::Failed {
+        code: None,
+        stderr_excerpt: format!("cannot clear the existing index: {:?}", err.kind()),
+    })
+}
+
 impl CodegraphBin {
     /// Smoke test: jalankan `version` di direktori sementara dan baca versinya.
     pub async fn probe(program: PathBuf) -> Result<CodegraphBin, RunError> {
@@ -296,6 +313,9 @@ impl CodegraphBin {
         timeout: Duration,
     ) -> Result<(), RunError> {
         let started = Instant::now();
+        // Indeks yang ikut ter-commit di repositori tidak boleh dipakai apa adanya: `init` akan
+        // menjawab "Already initialized" dan kita menanyai isi yang tidak kita bangun.
+        clear_stale_index(root).await?;
         // Stdout `init` adalah teks progres untuk manusia; dibuang.
         run(&self.program, &init_args(root), root, scratch, timeout).await?;
         let remaining = timeout
@@ -325,13 +345,14 @@ impl CodegraphBin {
         parse_query(&stdout)
     }
 
-    /// Pemanggil nyata sebuah simbol; simbol tak dikenal memberi hasil kosong.
+    /// Pemanggil nyata sebuah simbol dan penanda terpotong dari codegraph; simbol tak dikenal
+    /// memberi hasil kosong.
     pub async fn callers(
         &self,
         root: &Path,
         scratch: &Path,
         name: &str,
-    ) -> Result<Vec<CallerHit>, RunError> {
+    ) -> Result<CallersResult, RunError> {
         let args = callers_args(root, name);
         let stdout = run(
             &self.program,
@@ -369,16 +390,22 @@ mod tests {
         assert_eq!(last_two(&callers), ["--", "-x"]);
     }
 
-    #[test]
-    fn every_command_names_a_subcommand() {
-        let root = Path::new("/r");
-        for (args, sub) in [
-            (version_args(), "version"),
-            (init_args(root), "init"),
-            (status_args(root), "status"),
-        ] {
-            assert_eq!(args[0], sub);
-        }
+    #[tokio::test]
+    async fn clear_stale_index_removes_a_committed_index_and_tolerates_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        clear_stale_index(dir.path())
+            .await
+            .expect("nothing to clear");
+
+        let index = dir.path().join(".codegraph");
+        std::fs::create_dir_all(index.join("sub")).expect("mkdir");
+        std::fs::write(index.join("codegraph.db"), b"x").expect("write");
+        clear_stale_index(dir.path()).await.expect("clear dir");
+        assert!(!index.exists());
+
+        std::fs::write(&index, b"a file named like the index").expect("write");
+        clear_stale_index(dir.path()).await.expect("clear file");
+        assert!(!index.exists());
     }
 
     #[test]

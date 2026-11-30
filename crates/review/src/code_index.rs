@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adus_plugins::backend::CodeIndexBackend;
-use adus_plugins::codegraph::{CallerHit, RunError, SymbolHit};
+use adus_plugins::codegraph::{CallerHit, CallersResult, RunError, SymbolHit};
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -30,6 +30,8 @@ const MAX_DEFINITIONS: usize = 10;
 const MAX_EXCERPT_LINES: usize = 40;
 /// The index lists 20 callers by default and the runner passes no other limit.
 const MAX_CALLERS: usize = 20;
+/// Longest name or kind printed from an index result, like [`MAX_SIGNATURE_CHARS`].
+const MAX_NAME_CHARS: usize = 200;
 const MAX_CALL_LINES: usize = 5;
 const MAX_CHARS: usize = 8_000;
 /// Longest signature printed on a definition row.
@@ -91,7 +93,7 @@ impl CodeIndex {
                 let path = dir.path().to_path_buf();
                 let task = tokio::spawn(run_index(
                     backend.clone(),
-                    root.clone(),
+                    Arc::clone(&workspace),
                     path.clone(),
                     timeout,
                     tx,
@@ -154,7 +156,7 @@ impl CodeIndex {
             .await
     }
 
-    pub(crate) async fn callers(&self, name: &str) -> Result<Vec<CallerHit>, RunError> {
+    pub(crate) async fn callers(&self, name: &str) -> Result<CallersResult, RunError> {
         self.backend
             .callers(&self.root, &self.scratch_path, name)
             .await
@@ -178,14 +180,18 @@ impl Drop for CodeIndex {
     }
 }
 
+/// `workspace` is held for the whole build so the clone outlives the index process: the task is
+/// aborted when the [`CodeIndex`] drops, which drops the running command (it kills its child)
+/// before this parameter, and only then can the last reference to the clone go.
 async fn run_index(
     backend: CodeIndexBackend,
-    root: PathBuf,
+    workspace: Arc<RepoWorkspace>,
     scratch: PathBuf,
     timeout: Duration,
     tx: watch::Sender<IndexState>,
 ) {
-    let built = tokio::time::timeout(timeout, backend.index(&root, &scratch, timeout)).await;
+    let built =
+        tokio::time::timeout(timeout, backend.index(workspace.root(), &scratch, timeout)).await;
     let state = match built {
         Ok(Ok(())) => IndexState::Ready,
         Ok(Err(err)) => {
@@ -304,7 +310,7 @@ pub(crate) fn render_symbols(
     // Stable: the index's own order survives inside each group.
     found.sort_by_key(|(hit, _)| !is_exact(hit, &query.name));
 
-    let name = excerpt(&query.name, 200);
+    let name = excerpt(&query.name, MAX_NAME_CHARS);
     if found.is_empty() {
         return format!(
             "No definitions of `{name}` found in the code index; use grep for text that is not a symbol name."
@@ -357,7 +363,8 @@ fn push_definition(out: &mut Capped, sources: &mut Sources, hit: &SymbolHit, rel
         .unwrap_or_default();
     let row = format!(
         "{rel}:{start}-{end} {} {}{signature}",
-        hit.kind, hit.qualified_name
+        one_line(&hit.kind, MAX_NAME_CHARS),
+        one_line(&hit.qualified_name, MAX_NAME_CHARS)
     );
     if !out.push_line(&row) {
         return false;
@@ -392,13 +399,14 @@ pub(crate) fn render_callers(
     ws: &RepoWorkspace,
     name: &str,
     path: Option<&str>,
-    hits: Vec<CallerHit>,
+    callers: CallersResult,
 ) -> String {
-    // The index cuts its caller list at 20 and does not say so: a full list may be a partial one.
-    let capped = hits.len() >= MAX_CALLERS;
+    // The index counts rows Adus later drops (imports, interface links) toward its 20-row limit,
+    // so only its own `truncated` flag says whether the list was cut.
+    let capped = callers.truncated;
     let mut sources = Sources::new(ws);
     let mut found: Vec<(CallerHit, String)> = Vec::new();
-    for hit in hits {
+    for hit in callers.hits {
         let Some(source) = sources.get(&hit.path) else {
             continue;
         };
@@ -409,7 +417,7 @@ pub(crate) fn render_callers(
         found.push((hit, rel));
     }
 
-    let name = excerpt(name, 200);
+    let name = excerpt(name, MAX_NAME_CHARS);
     if found.is_empty() {
         if capped {
             let scope = path.map_or_else(String::new, |p| format!(" under `{p}`"));
@@ -458,7 +466,12 @@ pub(crate) fn render_callers(
 
 /// Appends one caller row and its call-site lines. `false` when the character cap stopped it.
 fn push_caller(out: &mut Capped, sources: &mut Sources, hit: &CallerHit, rel: &str) -> bool {
-    let row = format!("{rel}:{} {} {}", hit.start_line, hit.kind, hit.name);
+    let row = format!(
+        "{rel}:{} {} {}",
+        hit.start_line,
+        one_line(&hit.kind, MAX_NAME_CHARS),
+        one_line(&hit.name, MAX_NAME_CHARS)
+    );
     if !out.push_line(&row) {
         return false;
     }
@@ -537,5 +550,29 @@ mod tests {
             index.wait_ready().await,
             IndexState::Unavailable(reason) if reason.contains("boom")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_running_build_keeps_the_clone_alive_until_the_index_drops() {
+        let ws = Arc::new(RepoWorkspace::from_files(&[("a.rs", b"x")]));
+        let root = ws.root().to_path_buf();
+        let slow = Canned {
+            index_delay: Duration::from_secs(60),
+            ..Canned::default()
+        };
+        let index =
+            CodeIndex::start(CodeIndexBackend::Canned(slow), ws, Duration::from_secs(120)).await;
+        // The caller let go of the clone, but the build still needs it.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(root.is_dir(), "the clone went away under a running build");
+
+        drop(index);
+        for _ in 0..100 {
+            if !root.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the clone was not removed after the index dropped");
     }
 }

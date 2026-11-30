@@ -4,7 +4,7 @@ mod json;
 pub mod pin;
 mod runner;
 
-pub use json::{CallerHit, SymbolHit};
+pub use json::{CallerHit, CallersResult, SymbolHit};
 pub use runner::{
     CODEGRAPH_COMMAND_TIMEOUT, CODEGRAPH_INDEX_TIMEOUT, CodegraphBin, RunError, SMOKE_TIMEOUT,
 };
@@ -40,6 +40,21 @@ async fn probe(program: PathBuf) -> Result<CodegraphBin, String> {
         .map_err(|err| err.to_string())
 }
 
+async fn remove_existing(plugin_dir: &std::path::Path) {
+    let dir = plugin_dir.to_path_buf();
+    match tokio::task::spawn_blocking(move || {
+        install::remove_installed(&dir, pin::CODEGRAPH_VERSION)
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(kind = ?err.kind(), "cannot remove the unusable codegraph install");
+        }
+        Err(join) => tracing::warn!(error = %join, "codegraph removal task failed"),
+    }
+}
+
 /// Menyiapkan backend codegraph: override `ADUS_CODEGRAPH_BIN` (tanpa unduhan), instalasi yang
 /// sudah ada, atau unduhan terverifikasi. Semua kegagalan menjadi alasan yang aman ditampilkan.
 pub async fn provision(cfg: &RegistryConfig) -> Result<CodeIndexBackend, String> {
@@ -52,9 +67,17 @@ pub async fn provision(cfg: &RegistryConfig) -> Result<CodeIndexBackend, String>
     let plugin_dir = cfg.data_dir.join("plugins").join("codegraph");
     // Instalasi untuk satu plugin berjalan satu-satu, jadi membersihkan sisa di sini aman.
     let cleanup_dir = plugin_dir.clone();
-    let _ =
-        tokio::task::spawn_blocking(move || install::cleanup(&cleanup_dir, pin::CODEGRAPH_VERSION))
-            .await;
+    match tokio::task::spawn_blocking(move || {
+        install::cleanup(&cleanup_dir, pin::CODEGRAPH_VERSION)
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(kind = ?err.kind(), "cannot clean up old codegraph installs");
+        }
+        Err(join) => tracing::warn!(error = %join, "codegraph cleanup task failed"),
+    }
 
     let asset = pin::host_asset();
     let entrypoint = asset.as_ref().map_or("bin/codegraph", |a| a.entrypoint);
@@ -64,11 +87,20 @@ pub async fn provision(cfg: &RegistryConfig) -> Result<CodeIndexBackend, String>
     })
     .await
     .map_err(|_| "install task failed".to_string())?;
-    if let Some(program) = existing
-        && let Ok(bin) = probe(program).await
-        && check_version(&bin.version, pin::CODEGRAPH_VERSION).is_ok()
-    {
-        return Ok(CodeIndexBackend::Codegraph(bin));
+    if let Some(program) = existing {
+        let usable = match probe(program).await {
+            Ok(bin) => check_version(&bin.version, pin::CODEGRAPH_VERSION).map(|()| bin),
+            Err(reason) => Err(reason),
+        };
+        match usable {
+            Ok(bin) => return Ok(CodeIndexBackend::Codegraph(bin)),
+            Err(reason) => {
+                // `install` keeps a marked `<version>/`, so a broken one must go before the
+                // download or it would be reinstalled over forever.
+                tracing::warn!(%reason, "existing codegraph install is unusable; reinstalling");
+                remove_existing(&plugin_dir).await;
+            }
+        }
     }
 
     let Some(asset) = asset else {

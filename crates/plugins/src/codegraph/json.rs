@@ -26,6 +26,15 @@ pub struct CallerHit {
     pub lines: Vec<u32>,
 }
 
+/// Hasil `codegraph callers`: pemanggil nyata, dan apakah codegraph memotong daftarnya.
+/// Baris `imports` dan `interface-impl` ikut dihitung batas codegraph tetapi dibuang di sini,
+/// jadi jumlah `hits` tidak menunjukkan apakah daftarnya terpotong; `truncated` yang menunjukkan.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CallersResult {
+    pub hits: Vec<CallerHit>,
+    pub truncated: bool,
+}
+
 /// Batas panjang pesan error parser, supaya potongan output tak ikut bocor panjang.
 const MAX_PARSE_ERROR_CHARS: usize = 120;
 
@@ -73,6 +82,8 @@ pub(super) fn parse_query(stdout: &str) -> Result<Vec<SymbolHit>, RunError> {
 struct CallersOut {
     #[serde(default)]
     definitions: Vec<DefinitionGroup>,
+    #[serde(default)]
+    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +92,8 @@ struct DefinitionGroup {
     callers: Vec<CallerRow>,
     #[serde(default)]
     edges: Vec<Edge>,
+    #[serde(default)]
+    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -125,12 +138,14 @@ const INTERFACE_IMPL: &str = "interface-impl";
 /// `callers --json`. Stdout yang tak diawali `{` berarti simbol tak dikenal (teks biasa, exit 0).
 /// Dibaca dari `definitions[]` (baris punya `id`) dan `edges`; baris tanpa edge panggilan nyata
 /// (hanya `imports`, atau deklarasi trait) dibuang, `lines` diambil dari edge yang lolos.
-pub(super) fn parse_callers(stdout: &str) -> Result<Vec<CallerHit>, RunError> {
+/// `truncated` bernilai true bila level atas atau salah satu grup definisi melaporkannya.
+pub(super) fn parse_callers(stdout: &str) -> Result<CallersResult, RunError> {
     let text = stdout.trim_start();
     if !text.starts_with('{') {
-        return Ok(Vec::new());
+        return Ok(CallersResult::default());
     }
     let out: CallersOut = serde_json::from_str(text).map_err(|e| parse_err(&e))?;
+    let truncated = out.truncated || out.definitions.iter().any(|g| g.truncated);
 
     let mut hits: Vec<(String, CallerHit)> = Vec::new();
     for group in out.definitions {
@@ -164,14 +179,15 @@ pub(super) fn parse_callers(stdout: &str) -> Result<Vec<CallerHit>, RunError> {
             }
         }
     }
-    Ok(hits
+    let hits = hits
         .into_iter()
         .map(|(_, mut hit)| {
             hit.lines.sort_unstable();
             hit.lines.dedup();
             hit
         })
-        .collect())
+        .collect();
+    Ok(CallersResult { hits, truncated })
 }
 
 #[derive(Deserialize)]
@@ -276,7 +292,9 @@ mod tests {
 
     #[test]
     fn parses_callers_fixture() {
-        let hits = parse_callers(CALLERS).expect("parse");
+        let result = parse_callers(CALLERS).expect("parse");
+        assert!(!result.truncated);
+        let hits = result.hits;
         let got: Vec<(&str, &str, u32, &[u32])> = hits
             .iter()
             .map(|h| {
@@ -299,17 +317,23 @@ mod tests {
 
     #[test]
     fn parses_empty_callers() {
-        assert_eq!(parse_callers(CALLERS_NONE).expect("parse"), vec![]);
+        assert_eq!(
+            parse_callers(CALLERS_NONE).expect("parse"),
+            CallersResult::default()
+        );
     }
 
     #[test]
     fn callers_not_found_is_empty() {
-        assert_eq!(parse_callers(CALLERS_NOT_FOUND).expect("parse"), vec![]);
+        assert_eq!(
+            parse_callers(CALLERS_NOT_FOUND).expect("parse"),
+            CallersResult::default()
+        );
     }
 
     #[test]
     fn callers_drop_interface_impl_declaration_but_keep_real_caller() {
-        let hits = parse_callers(CALLERS_TRAIT).expect("parse");
+        let hits = parse_callers(CALLERS_TRAIT).expect("parse").hits;
         let names: Vec<(&str, &str)> = hits
             .iter()
             .map(|h| (h.name.as_str(), h.path.as_str()))
@@ -335,10 +359,33 @@ mod tests {
                {"source":"a","kind":"calls","line":3},
                {"source":"a","kind":"imports","line":1}]}
           ]}"#;
-        let hits = parse_callers(json).expect("parse");
+        let hits = parse_callers(json).expect("parse").hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "a");
         assert_eq!(hits[0].lines, vec![3, 8]);
+    }
+
+    #[test]
+    fn callers_truncated_is_read_from_the_top_level_or_any_group() {
+        // The cut list can hold fewer kept rows than the limit: `imports` rows count toward it.
+        for (json, expected) in [
+            (r#"{"definitions":[],"truncated":true}"#, true),
+            (
+                r#"{"definitions":[{"truncated":false},{"truncated":true}],"truncated":false}"#,
+                true,
+            ),
+            (
+                r#"{"definitions":[{"truncated":false}],"truncated":false}"#,
+                false,
+            ),
+            (r#"{"definitions":[]}"#, false),
+        ] {
+            assert_eq!(
+                parse_callers(json).expect("parse").truncated,
+                expected,
+                "{json}"
+            );
+        }
     }
 
     #[test]
