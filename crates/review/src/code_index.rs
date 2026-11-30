@@ -399,6 +399,8 @@ pub(crate) fn render_callers(
     path: Option<&str>,
     hits: Vec<CallerHit>,
 ) -> String {
+    // The index cuts its caller list at 20 and does not say so: a full list may be a partial one.
+    let capped = hits.len() >= MAX_CALLERS;
     let mut sources = Sources::new(ws);
     let mut found: Vec<(CallerHit, String)> = Vec::new();
     for hit in hits {
@@ -414,6 +416,12 @@ pub(crate) fn render_callers(
 
     let name = excerpt(name, 200);
     if found.is_empty() {
+        if capped {
+            let scope = path.map_or_else(String::new, |p| format!(" under `{p}`"));
+            return format!(
+                "No callers of `{name}`{scope} among the first {MAX_CALLERS} callers the code index lists; others may exist. Use grep to confirm."
+            );
+        }
         return format!(
             "No callers of `{name}` found by the code index. It lists only direct calls it resolved, \
              so dynamic dispatch may be missed; use grep to confirm."
@@ -437,6 +445,17 @@ pub(crate) fn render_callers(
         text.push_str(&format!(
             "[... truncated: showing {shown} of {total} callers; narrow with path]\n"
         ));
+    }
+    if capped {
+        text.push_str(&if path.is_some() {
+            format!(
+                "[path filter applied to the index's first {MAX_CALLERS} callers; others may exist; use grep]\n"
+            )
+        } else {
+            format!(
+                "[the index lists at most {MAX_CALLERS} callers; more may exist; use grep to see all]\n"
+            )
+        });
     }
     text.pop();
     text

@@ -2346,21 +2346,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn find_callers_caps_at_20_callers() {
-        let canned = Canned {
-            callers: (0..25)
-                .map(|i| caller(&format!("f{i}"), "src/a.rs", 1, &[1]))
-                .collect(),
-            ..Canned::default()
+    async fn find_callers_says_when_the_index_list_may_be_cut() {
+        // The index returns at most 20 callers and does not say whether it cut the list.
+        let callers = |n: usize| -> Vec<CallerHit> {
+            (0..n)
+                .map(|i| {
+                    let dir = if i < 2 { "lib" } else { "src" };
+                    caller(&format!("f{i}"), &format!("{dir}/a.rs"), 1, &[1])
+                })
+                .collect()
         };
-        let tb = indexed(&[("src/a.rs", b"x\n")], canned, NO_WAIT).await;
-        let out = ok(&tb, "find_callers", json!({"name": "x"})).await;
-        assert_eq!(
-            out.lines().filter(|l| l.starts_with("src/a.rs:1 ")).count(),
-            20
-        );
+        let files: &[(&str, &[u8])] = &[("src/a.rs", b"x\n"), ("lib/a.rs", b"x\n")];
+        let capped_note =
+            "[the index lists at most 20 callers; more may exist; use grep to see all]";
+
+        let full = indexed(
+            files,
+            Canned {
+                callers: callers(20),
+                ..Canned::default()
+            },
+            NO_WAIT,
+        )
+        .await;
+        let out = ok(&full, "find_callers", json!({"name": "x"})).await;
+        assert!(out.starts_with("[find_callers `x`: 20 callers]"), "{out}");
+        assert!(out.ends_with(capped_note), "{out}");
+
+        // A path filter runs on that cut list, and the answer says so.
+        let out = ok(&full, "find_callers", json!({"name": "x", "path": "lib"})).await;
+        assert!(out.starts_with("[find_callers `x`: 2 callers]"), "{out}");
         assert!(
-            out.ends_with("[... truncated: showing 20 of 25 callers; narrow with path]"),
+            out.ends_with(
+                "[path filter applied to the index's first 20 callers; others may exist; use grep]"
+            ),
+            "{out}"
+        );
+        let out = ok(&full, "find_callers", json!({"name": "x", "path": "docs"})).await;
+        assert_eq!(
+            out,
+            "No callers of `x` under `docs` among the first 20 callers the code index lists; others may exist. Use grep to confirm."
+        );
+
+        let short = indexed(
+            files,
+            Canned {
+                callers: callers(19),
+                ..Canned::default()
+            },
+            NO_WAIT,
+        )
+        .await;
+        let out = ok(&short, "find_callers", json!({"name": "x"})).await;
+        assert!(out.starts_with("[find_callers `x`: 19 callers]"), "{out}");
+        assert!(!out.contains("may exist"), "{out}");
+        let out = ok(&short, "find_callers", json!({"name": "x", "path": "docs"})).await;
+        assert!(
+            out.starts_with("No callers of `x` found by the code index."),
             "{out}"
         );
     }
