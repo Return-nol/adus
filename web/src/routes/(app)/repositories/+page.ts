@@ -4,12 +4,12 @@ import type { Provider } from '#lib/components/provider-dialog.svelte';
 import type { Repo } from '#lib/components/repositories/connection-card.svelte';
 import type { PageLoad } from './$types';
 
-export const load: PageLoad = async ({ depends }) => {
+export const load: PageLoad = async ({ depends, fetch }) => {
 	depends(PAGE_DATA);
 	const [connections, repos, providers] = await Promise.all([
-		get<Connection[]>('/connections'),
-		get<Repo[]>('/repositories'),
-		get<Provider[]>('/ai-providers')
+		get<Connection[]>(fetch, '/connections'),
+		get<Repo[]>(fetch, '/repositories'),
+		get<Provider[]>(fetch, '/ai-providers')
 	]);
 	return { connections, repos, providers };
 };

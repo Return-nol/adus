@@ -11,14 +11,16 @@
 {/if}
 
 <style>
-	/* Appear only after 150 ms, so quick navigations don't flash the bar. */
+	/* Hidden for the first 150 ms so quick navigations don't flash it, then it creeps towards 90%
+	   (fast at first, slowing down) and disappears when the navigation finishes. */
 	.bar {
-		opacity: 0;
-		animation: show 0s 150ms forwards;
+		transform-origin: left;
+		transform: scaleX(0);
+		animation: grow 10s cubic-bezier(0.1, 0.8, 0.2, 1) 150ms forwards;
 	}
-	@keyframes show {
+	@keyframes grow {
 		to {
-			opacity: 1;
+			transform: scaleX(0.9);
 		}
 	}
 </style>
