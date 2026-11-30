@@ -19,15 +19,11 @@
 	let secret = $state('');
 	let busy = $state(false);
 
-	// Reset when the dialog opens; the secret is also dropped whenever it closes (saved, failed or cancelled).
-	$effect(() => {
-		if (!open) {
-			secret = '';
-			return;
-		}
+	// Runs as the dialog opens; the secret is also dropped whenever it closes (saved, failed or cancelled).
+	function reset() {
 		label = aiKey?.label ?? '';
 		secret = '';
-	});
+	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -53,7 +49,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset} onCloseAutoFocus={() => (secret = '')}>
 		<Dialog.Header>
 			<Dialog.Title>{aiKey ? `Edit key ${aiKey.label}` : 'Add key'}</Dialog.Title>
 			{#if aiKey}

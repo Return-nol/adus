@@ -65,12 +65,8 @@
 	let loadingModels = $state(false);
 	let busy = $state(false);
 
-	// Reset the form each time the dialog opens, and drop any entered API key on close.
-	$effect(() => {
-		if (!open) {
-			apiKey = '';
-			return;
-		}
+	// Reset the form each time the dialog opens; any entered API key is also dropped on close.
+	function reset() {
 		kind = provider?.kind ?? 'openai';
 		name = provider?.name ?? '';
 		baseUrl = provider?.base_url ?? '';
@@ -81,7 +77,7 @@
 		tested = false;
 		testing = false;
 		loadingModels = false;
-	});
+	}
 
 	const shownKind = $derived(provider?.kind ?? kind);
 	// A saved key is only ever sent to the saved base URL: a new URL needs the key again.
@@ -289,7 +285,7 @@
 {/snippet}
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset} onCloseAutoFocus={() => (apiKey = '')}>
 		<Dialog.Header>
 			<Dialog.Title>{provider ? `Edit ${provider.name}` : 'Add provider'}</Dialog.Title>
 			<Dialog.Description>

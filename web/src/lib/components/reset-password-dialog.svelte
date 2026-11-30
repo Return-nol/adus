@@ -12,10 +12,6 @@
 	let password = $state('');
 	let busy = $state(false);
 
-	$effect(() => {
-		if (open) password = '';
-	});
-
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		if (!user) return;
@@ -33,7 +29,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={() => (password = '')}>
 		<Dialog.Header>
 			<Dialog.Title>Reset password for {user?.email}</Dialog.Title>
 			<Dialog.Description>Their other sessions are signed out.</Dialog.Description>

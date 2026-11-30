@@ -22,13 +22,12 @@
 	let busy = $state(false);
 
 	// Reset the form each time the dialog opens.
-	$effect(() => {
-		if (!open) return;
+	function reset() {
 		email = user?.email ?? '';
 		password = '';
 		role = user?.role ?? 'user';
 		githubLogin = user?.github_login ?? '';
-	});
+	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -52,7 +51,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset}>
 		<Dialog.Header>
 			<Dialog.Title>{user ? `Edit ${user.email}` : 'Add user'}</Dialog.Title>
 		</Dialog.Header>

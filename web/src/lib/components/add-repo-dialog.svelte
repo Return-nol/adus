@@ -59,13 +59,13 @@
 		}
 	}
 
-	$effect(() => {
-		if (!open) return;
+	// Runs as the dialog opens (its content mounts then).
+	function reset() {
 		picked = [];
 		failures = [];
 		pickerOpen = false;
 		loadRemote();
-	});
+	}
 
 	// Adds one by one so a failing repo (e.g. webhook_failed) does not block the others.
 	async function addPicked() {
@@ -96,7 +96,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset}>
 		<Dialog.Header>
 			<Dialog.Title>Add repositories from {connection?.name}</Dialog.Title>
 			<Dialog.Description>A webhook is registered for each repository you add.</Dialog.Description>
@@ -173,7 +173,7 @@
 		{/if}
 		{#if failures.length}
 			<ul class="space-y-1 text-sm text-destructive" role="alert">
-				{#each failures as failure}<li>{failure}</li>{/each}
+				{#each failures as failure (failure)}<li>{failure}</li>{/each}
 			</ul>
 		{/if}
 		<Dialog.Footer>

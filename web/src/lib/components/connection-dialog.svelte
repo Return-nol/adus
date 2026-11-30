@@ -42,14 +42,13 @@
 	let busy = $state(false);
 
 	// Reset the form each time the dialog opens.
-	$effect(() => {
-		if (!open) return;
+	function reset() {
 		kind = 'github';
 		name = '';
 		orgOrOwner = '';
 		token = '';
 		error = '';
-	});
+	}
 
 	const kindLabel = { azure_devops: 'Azure DevOps', github: 'GitHub' };
 	const shownKind = $derived(connection?.kind ?? kind);
@@ -89,7 +88,7 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content>
+	<Dialog.Content onOpenAutoFocus={reset}>
 		<Dialog.Header>
 			<Dialog.Title>
 				{connection ? `Rotate PAT for ${connection.name}` : 'Add connection'}
