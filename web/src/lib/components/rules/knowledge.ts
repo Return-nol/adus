@@ -1,3 +1,6 @@
+import { api } from '#lib/api.js';
+import type { Busy } from '#lib/busy.svelte.js';
+import { confirm } from '#lib/confirm.svelte.js';
 import type { StatusTone } from '#lib/components/status-pill.svelte';
 import { safeHttpUrl } from '#lib/utils.js';
 
@@ -79,4 +82,20 @@ export function prLink(m: Memory): { href: string; label: string } | null {
 	if (ev) return { href: ev.url, label: `PR #${ev.pr_number}` };
 	const href = safeHttpUrl(m.source_url);
 	return href ? { href, label: 'View thread' } : null;
+}
+
+/** Row delete buttons: ghost icon buttons that tint destructive on hover. */
+export const deleteButtonClass =
+	'text-muted-foreground hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/15';
+
+/** Shared by the Memory and Rejected tabs. */
+export function confirmDeleteMemory(m: Memory, busy: Busy) {
+	confirm({
+		title: 'Delete this memory?',
+		text:
+			m.status === 'rejected'
+				? 'Deleting a rejected memory lets it be proposed again. This cannot be undone.'
+				: 'It will be removed from future review context. This cannot be undone.',
+		run: () => busy.run(m.id, () => api('DELETE', `/memories/${m.id}`))
+	});
 }
