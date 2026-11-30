@@ -66,7 +66,7 @@ Resolves the spec's "Left to the builder" CLI facts before any code depends on t
 - Modify: `Cargo.toml` (workspace member + `adus-plugins = { path = "crates/plugins" }`; add `flate2`, `tar`, `rustix` to `[workspace.dependencies]`), `crates/core/src/config.rs`
 
 **Interfaces:**
-- Produces: `adus_plugins::catalog::PluginId` (`enum { Codegraph }`, `Copy + Eq + Hash`), `PluginId::ALL: [PluginId; 1]`, `as_str(self) -> &'static str` (`"codegraph"`), `parse(&str) -> Option<PluginId>`, `name(self) -> &'static str` (`"codegraph"`), `description(self) -> &'static str` (one sentence: symbol and caller search for review agents; downloads ~65 MB from GitHub on first enable; set `ADUS_CODEGRAPH_BIN` for offline installs).
+- Produces: `adus_plugins::catalog::PluginId` (`enum { Codegraph }`, `Copy + Eq + Hash`), `PluginId::ALL: [PluginId; 1]`, `as_str(self) -> &'static str` (`"codegraph"`), `parse(&str) -> Option<PluginId>`, `name(self) -> &'static str` (`"codegraph"`), `description(self) -> &'static str` (one sentence: symbol and caller search for review agents; downloads ~65 MB from GitHub on first enable and uses ~300 MB on disk; set `ADUS_CODEGRAPH_BIN` for offline installs).
 - Produces: `adus_plugins::status::PluginStatus` (`enum { NotInstalled, Installing, Ready { version: String }, Failed { reason: String } }`, `Clone + Debug + PartialEq`), `kind(&self) -> &'static str` (`not_installed|installing|ready|failed`).
 - Produces: `Config.data_dir: PathBuf` (from `ADUS_DATA_DIR`, else `std::env::temp_dir().join("adus-data")`), `Config.data_dir_persistent: bool` (true when `ADUS_DATA_DIR` set), `Config.codegraph_bin: Option<PathBuf>` (from `ADUS_CODEGRAPH_BIN`, trimmed, empty = None).
 
@@ -84,7 +84,7 @@ Resolves the spec's "Left to the builder" CLI facts before any code depends on t
 - Test: `crates/plugins/tests/install.rs` (wiremock; archives built in-test with `tar` + `flate2`)
 
 **Interfaces:**
-- Produces: `codegraph::pin::{CODEGRAPH_VERSION: &str, ENTRYPOINT: &str /* from Task 1 */, Asset { name: &'static str, sha256_hex: &'static str }, host_asset() -> Option<Asset>, asset_url(asset: &Asset) -> String}`.
+- Produces: `codegraph::pin::{CODEGRAPH_VERSION: &str, Asset { name: &'static str, sha256_hex: &'static str, entrypoint: &'static str }, host_asset() -> Option<Asset>, asset_url(asset: &Asset) -> String}` — entrypoints per spec Appendix A.1: `codegraph-linux-x64/bin/codegraph` and `codegraph-linux-arm64/bin/codegraph` (a `sh` launcher next to the bundled `node`; the archives have no links, so link entries are always rejected as unexpected).
 - Produces: `install::InstallRequest<'a> { http: &'a reqwest::Client, url: String, sha256_hex: &'a str, plugin_dir: &'a Path, version: &'a str, entrypoint: &'a str, max_bytes: u64, timeout: Duration }`.
 - Produces: `install::install<F, Fut>(req: InstallRequest<'_>, smoke: F) -> Result<PathBuf, InstallError>` where `F: FnOnce(PathBuf) -> Fut`, `Fut: Future<Output = Result<String, String>>` (smoke gets the staged entrypoint path, returns the reported version). Returns the final entrypoint path `<plugin_dir>/<version>/<entrypoint>`.
 - Produces: `install::installed_entrypoint(plugin_dir: &Path, version: &str, entrypoint: &str) -> Option<PathBuf>` (Some only when the completion marker `.adus-installed` exists), `install::cleanup(plugin_dir: &Path, keep_version: &str) -> std::io::Result<()>` (removes other version dirs, marker-less `<version>/`, and `.staging-*`).
@@ -112,13 +112,13 @@ Resolves the spec's "Left to the builder" CLI facts before any code depends on t
 
 **Interfaces:**
 - Produces: `codegraph::CodegraphBin { program: PathBuf, version: String }` (`Clone`), `CodegraphBin::probe(program: PathBuf) -> Result<CodegraphBin, RunError>` (runs the Task 1 version command under `SMOKE_TIMEOUT`, parses the version), `index(&self, root: &Path, scratch: &Path, timeout: Duration) -> Result<(), RunError>`, `query(&self, root: &Path, scratch: &Path, name: &str, limit: usize) -> Result<Vec<SymbolHit>, RunError>`, `callers(&self, root: &Path, scratch: &Path, name: &str) -> Result<Vec<CallerHit>, RunError>`.
-- Produces: `SymbolHit { name: String, kind: String, path: String, start_line: u32, end_line: u32, signature: Option<String> }`, `CallerHit { name: String, kind: String, path: String, start_line: u32, end_line: Option<u32> }` (paths relative to the root, `/`-separated; fields mapped from the Task 1 JSON, `serde` structs with `#[serde(rename...)]` as needed).
+- Produces: `SymbolHit { name: String, kind: String, path: String, start_line: u32, end_line: u32, signature: Option<String> }`, `CallerHit { name: String, kind: String, path: String, start_line: u32, lines: Vec<u32> }` (paths relative to the root, `/`-separated; fields mapped from Appendix A.3/A.4 JSON with `serde` renames; unknown fields ignored). Commands, verbatim from spec Appendix A.2: probe = `version` (stdout trimmed is the version); index = `init -y <root>` then `status --json <root>`, success only when `initialized == true` and `index.state == "complete"`; query = `query --json --limit <n> [--kind <k>] -p <root> -- <name>`, then drop `file`/`import` kinds; callers = `callers --json -p <root> [--file <path>] -- <name>`, keep only rows whose `relationships` contain `"calls"`, and stdout not starting with `{` (unknown symbol, `callers_not_found.txt`) = empty result. Never run codegraph without a subcommand.
 - Produces: `RunError` (`Spawn(String)`, `TimedOut`, `Failed { code: Option<i32>, stderr_excerpt: String }`, `Parse(String)`).
 - Produces: `backend::CodeIndexBackend` enum `{ Codegraph(CodegraphBin), #[cfg(feature = "test-support")] Canned(Canned) }` with the same three async methods; `Canned { symbols: Vec<SymbolHit>, callers: Vec<CallerHit>, index_delay: Duration, index_result: Result<(), String> }` (feature-gated, `pub`).
-- Produces: `pub(crate) fn child_env(scratch: &Path) -> Vec<(OsString, OsString)>` — the exact cleared environment from Global Constraints.
+- Produces: `pub(crate) fn child_env(scratch: &Path) -> Vec<(OsString, OsString)>` — the cleared environment from Global Constraints plus spec Appendix A.6 verbatim (`CODEGRAPH_NO_DAEMON=1`, `CODEGRAPH_NO_UPDATE_CHECK=1`, `CODEGRAPH_FORCE_WATCH=1`, `CODEGRAPH_NO_WATCHDOG=1`, `CODEGRAPH_DIR=.codegraph`, `CODEGRAPH_ASCII=1`, `NO_COLOR=1`; never `CODEGRAPH_NO_WATCH`); `PATH` is forwarded so `git` is found; on Windows also `APPDATA`/`LOCALAPPDATA` under scratch. `scratch` must lie outside the clone (codegraph refuses to index a parent of `HOME`).
 
 - [ ] **Step 0:** invoke `rust-best-practices`.
-- [ ] **Step 1: Failing tests:** `parses_query_fixture` (exact fields from `query_exact.json`), `parses_callers_fixture`, `parses_empty_callers`, `rejects_malformed_json` (→ `RunError::Parse`), `child_env_is_cleared` (contains `CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`, `HOME=<scratch>`; contains no `DATABASE_URL`/`ADUS_SECRET_KEY` even when they are set in the test process env).
+- [ ] **Step 1: Failing tests:** `parses_query_fixture` (exact fields from `query_exact.json`; `query_fuzzy.json` drops `file`/`import` kinds), `parses_callers_fixture` (import-only rows dropped, `lines` kept), `parses_empty_callers`, `callers_not_found_is_empty` (`callers_not_found.txt`), `parses_status_complete` / `status_incomplete_is_error`, `rejects_malformed_json` (→ `RunError::Parse`), `name_goes_after_double_dash` (argv for name `-x` ends with `--`, `-x`), `child_env_is_cleared` (contains `CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`, `HOME=<scratch>`; contains no `DATABASE_URL`/`ADUS_SECRET_KEY` even when they are set in the test process env).
 - [ ] **Step 2:** `cargo test -p adus-plugins -j 2` → FAIL.
 - [ ] **Step 3:** Implement with `tokio::process::Command` (`env_clear`, `child_env`, `current_dir(root)`, `kill_on_drop`, Unix `process_group(0)` plus a drop guard that kills the group via `rustix`); stdout read capped at 4 MiB; stderr excerpt ≤ 500 chars and passed through no secret-bearing context.
 - [ ] **Step 4:** Run → PASS. With the Task 1 Windows build available, also run `ADUS_TEST_CODEGRAPH_BIN=<path> cargo test -p adus-plugins --test runner_real -j 2 -- --ignored` → PASS (index + query + callers on `sample-repo` copied to a temp dir).
@@ -162,14 +162,14 @@ Resolves the spec's "Left to the builder" CLI facts before any code depends on t
 - [ ] **Step 1: Failing tests** (in `tools.rs` tests, `Canned` backend over `RepoWorkspace::from_files`):
   - `defs_include_index_tools_only_with_index` (4 defs without, 6 with).
   - `find_symbol_lists_exact_matches_first` (canned fuzzy order `toolbox`, `toolbox`, `Toolbox` → `Toolbox` first) and shows a source excerpt read from the workspace capped at 40 lines.
-  - `find_callers_lists_call_lines` (caller range contains two call lines → both listed; range without a match → falls back to start line).
-  - `find_callers_matches_literal_names` (name `a.b(` and `x|y` match literally; empty name → argument error).
+  - `find_callers_lists_call_lines` (canned caller with `lines: [6, 9]` → both shown with the line text read from the workspace; more than 5 lines → first 5 plus a count).
+  - `find_callers_matches_literal_names` (names `-x`, `a.b(` and `x|y` reach the backend unchanged; empty or whitespace name → argument error).
   - `code_index_drops_unsafe_paths` (hits on `../x.rs`, `.env`, `.git/config`, `.codegraph/db` are omitted).
   - `find_symbol_waits_then_reports_not_ready` (index delay > wait; use a small wait via a test constructor parameter) and `find_symbol_reports_unavailable_after_failure`.
   - `index_output_is_redacted_and_cached` (excerpt containing a token shape → `[REDACTED]`; second identical call is a cache hit).
   - Extend the existing secret-path tests: `.codegraph` hidden from `list_dir`, `grep`, `find_files`, and `resolve`.
 - [ ] **Step 2:** `cargo test -p adus-review -j 2 tools` → FAIL.
-- [ ] **Step 3:** Implement: new `CacheKey` variants; results re-resolved via `RepoWorkspace::resolve` and filtered with `is_secret_path`; excerpts/call-site scanning in `spawn_blocking` using `regex::escape` + `\b` boundaries (boundaries only on sides where the name starts/ends with a word char); `redact_secrets` before caching; char caps with truncation tail.
+- [ ] **Step 3:** Implement: new `CacheKey` variants; results re-resolved via `RepoWorkspace::resolve` and filtered with `is_secret_path`; excerpts and call-site line text read in `spawn_blocking` (no range scan: codegraph's `lines` give the call sites, spec Appendix A.4); the `CodeIndex` scratch `TempDir` lives in the system temp dir, never inside the clone; `redact_secrets` before caching; char caps with truncation tail.
 - [ ] **Step 4:** `cargo test -p adus-review -j 2` → PASS (whole crate, existing tests unchanged).
 - [ ] **Step 5:** Commit `feat(review): add find_symbol and find_callers backed by codegraph`.
 
@@ -225,6 +225,7 @@ Resolves the spec's "Left to the builder" CLI facts before any code depends on t
 - [ ] **Step 0:** invoke `rust-best-practices`.
 - [ ] **Step 1:** Make the edits.
 - [ ] **Step 2: Linux gate (throwaway containers only).** Run the workspace tests in a `rust:1-trixie` container against throwaway Postgres/Redis (own network/volume names, never the user's stack): `cargo test --workspace -j 2` and `cargo test -p adus-plugins --features test-support -j 2` → PASS (covers Unix-only process-group and symlink code).
+- [ ] **Step 2b:** If `codegraph version` fails in the runtime image for a missing library (Appendix A.1 flags `libstdc++6`), add it to the runtime `apt-get install` line.
 - [ ] **Step 3: Image gate** (needs the user's OK for the ~65 MB download inside the container): build the image, run it with throwaway Postgres/Redis, enable codegraph via `PUT`, and confirm `GET /api/v1/plugins` reaches `ready` with version `1.6.7`; confirm `docker exec <c> sh -c 'cat /proc/1/environ'` as the `adus` user fails with permission denied (non-dumpable). Remove everything afterwards.
 - [ ] **Step 4:** Commit `build: persist plugin downloads in a data volume`.
 
