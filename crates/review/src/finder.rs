@@ -906,7 +906,9 @@ async fn run_one(
     let gated = !rescue
         && matches!(tools, AgentTools::Full(_))
         && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug);
-    let system = build_finder_system_prompt(kind, matches!(tools, AgentTools::Full(_)));
+    let with_code_index = matches!(tools, AgentTools::Full(toolbox) if toolbox.has_code_index());
+    let system =
+        build_finder_system_prompt(kind, matches!(tools, AgentTools::Full(_)), with_code_index);
     let agent = llm.primary.for_agent(&system, Some(llm.effort));
     // The agent wraps up on its own before the deadline; `timeout_at` stays the hard cut.
     let config = AgentConfig::finder(

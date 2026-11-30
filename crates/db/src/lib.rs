@@ -5,6 +5,7 @@ pub mod connections;
 pub mod ignore;
 pub mod learning_runs;
 pub mod memories;
+pub mod plugins;
 pub mod repositories;
 pub mod review_threads;
 pub mod reviews;

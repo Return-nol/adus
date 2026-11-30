@@ -2,6 +2,7 @@ pub mod admin;
 pub mod ai;
 pub mod connections;
 pub mod memories;
+pub mod plugins;
 pub mod repositories;
 pub mod reviews;
 pub mod rules;
@@ -25,5 +26,6 @@ pub fn routes() -> Router<AppState> {
         .merge(repositories::routes())
         .merge(rules::routes())
         .merge(memories::routes())
+        .merge(plugins::routes())
         .merge(reviews::routes())
 }

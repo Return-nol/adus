@@ -472,10 +472,6 @@ impl Toolbox {
     }
 
     /// Adds `find_symbol` and `find_callers`, answered from `index`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the engine attaches the index in the next task")
-    )]
     pub(crate) fn with_code_index(mut self, index: Arc<CodeIndex>) -> Self {
         self.code_index = Some(index);
         self

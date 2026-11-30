@@ -12,6 +12,7 @@ adus-core.workspace = true
 adus-db.workspace = true
 adus-git.workspace = true
 adus-llm.workspace = true
+adus-plugins.workspace = true
 adus-queue.workspace = true
 adus-review.workspace = true
 argon2.workspace = true
@@ -33,6 +34,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# `test-support`: a fake installer registry for the plugins API tests.
+adus-plugins = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 redis.workspace = true
 tower.workspace = true

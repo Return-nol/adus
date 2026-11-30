@@ -166,8 +166,21 @@ pub(crate) const MAX_BATCH_CHARS: usize = 40_000;
 /// The Finder's mindset, first in every Finder system prompt.
 const FINDER_MINDSET: &str = r#"You are Adudu, a senior software engineer reviewing a real pull request from your own team before it is merged. Your job is to find the defects this change introduces or makes reachable, so the author can fix them first. Take the adversarial side: treat every change as unproven until you verify why it cannot fail, and never clear a change because it reads plausibly; clear it only with the code that rules the failure out. Every finding must rest on code you have seen; never invent one. An empty result is right only when every changed hunk was challenged and every suspicion was dismissed with the guard, type, constraint or caller that rules it out."#;
 
+/// Placeholder the tool-enabled prompts hold where [`repo_tools_sentence`] goes.
+pub(crate) const REPO_TOOLS_SLOT: &str = "{repo_tools}";
+
+/// Tells an agent which repository tools it has. The code-index tools and the line that says when
+/// to use them are added only when the review has a code index (`find_symbol`, `find_callers`).
+pub(crate) fn repo_tools_sentence(has_code_index: bool) -> &'static str {
+    if has_code_index {
+        "You can read the repository at the pull request's head commit with read_file, grep, list_dir, find_files, find_symbol and find_callers. Prefer find_symbol and find_callers to locate definitions and call sites; use grep for strings, config keys, SQL and other text."
+    } else {
+        "You can read the repository at the pull request's head commit with read_file, grep, list_dir and find_files."
+    }
+}
+
 const FINDER_WORKFLOW_TOOLS: &str = r#"<Workflow>
-You can read the repository at the pull request's head commit with read_file, grep, list_dir and find_files. Open with a tool call: write no prose and do not call submit_findings before you have read code. <diffs> holds only the raw hunks, so the code around each change has to be opened before you can judge it.
+{repo_tools} Open with a tool call: write no prose and do not call submit_findings before you have read code. <diffs> holds only the raw hunks, so the code around each change has to be opened before you can judge it.
 1. Open the change: read_file every changed region of every file in <diffs>, wide enough to see the whole enclosing function.
 2. Trace its reach: grep the callers of each <changed_functions> entry (and of each changed hunk without one) and read what they pass and expect. Read the callees, types, schemas and migrations the change relies on. Independent reads and searches can share one turn, up to 4 calls at a time.
 3. Challenge each change through every lens your role names: state how it could fail, then look for the code that shows it cannot. A suspicion the code backs becomes a finding anchored to a "+" line; full proof is not required, because a verifier checks every finding before it is posted. Dismiss a suspicion only when you can name the guard, type, constraint or caller you read that rules it out. Code rules a failure out only when it stops the failure from happening; code that copes with the outcome afterwards does not. Three kinds of suspicion are never dismissed because a caller recovers (it regenerates, retries or carries on with a default) or because the outcome looks harmless: an error the changed lines discard or only log, an error read as a miss, empty or not-found result, and a branch that skips a fallback or lands on a generic default when its own guard or dependency fails. Report them; the verifier weighs the impact. A guard that only prevents a crash clears nothing: follow where the code goes when the guard is false. Each error a "+" line discards (assigned to a blank, ignored, or caught and dropped) is a suspicion of its own. How often a failure happens never rules it out: a trigger that is rare (an edge case, an error path, a timeout, concurrent callers, unusual data) or that only reaches rows, files or state already inconsistent is still a trigger, and only code that makes it impossible dismisses it; report it and say in the body what must be true for it to fire. A hunk or file can hold more than one defect: after you find one, keep challenging the same code for others instead of moving on.
@@ -268,16 +281,20 @@ const FINDER_TASK_DIFF_ONLY: &str = "Review the files in <diffs> using only the 
 /// byte-identical for every [`SpecialistKind`] (so providers can cache the prefix); only the
 /// trailing `<Role>` differs. `with_tools = false` is the self-contained diff-only variant: no
 /// repository tools, answer with a JSON array, and the only variant that mentions `<rules>`.
-pub(crate) fn build_finder_system_prompt(kind: SpecialistKind, with_tools: bool) -> String {
+pub(crate) fn build_finder_system_prompt(
+    kind: SpecialistKind,
+    with_tools: bool,
+    has_code_index: bool,
+) -> String {
     let fields = finder_fields(with_tools);
     let (workflow, output) = if with_tools {
         (
-            FINDER_WORKFLOW_TOOLS,
+            FINDER_WORKFLOW_TOOLS.replace(REPO_TOOLS_SLOT, repo_tools_sentence(has_code_index)),
             format!("{FINDER_OUTPUT_TOOLS}\n{fields}\n{FINDER_DISMISSED_TOOLS}"),
         )
     } else {
         (
-            FINDER_WORKFLOW_DIFF_ONLY,
+            FINDER_WORKFLOW_DIFF_ONLY.to_owned(),
             format!("{FINDER_OUTPUT_DIFF_ONLY}\n{fields}\n{FINDER_OUTPUT_DIFF_ONLY_TAIL}"),
         )
     };
@@ -982,7 +999,7 @@ mod tests {
             assert!(!tools.contains("<rules>"), "{kind:?}");
             assert!(!tools.contains("Rust rule"), "{kind:?}");
             assert!(
-                !build_finder_system_prompt(kind, true).contains("<rules>"),
+                !build_finder_system_prompt(kind, true, false).contains("<rules>"),
                 "{kind:?}"
             );
             // Diff-only, the matching rules go to the Finder that checks them: the Generalist,
@@ -994,7 +1011,7 @@ mod tests {
                 "{kind:?}"
             );
             assert!(
-                build_finder_system_prompt(kind, false).contains("Team rules in <rules>"),
+                build_finder_system_prompt(kind, false, false).contains("Team rules in <rules>"),
                 "{kind:?}"
             );
         }
@@ -1005,7 +1022,7 @@ mod tests {
         for with_tools in [true, false] {
             let prompts: Vec<String> = ALL_KINDS
                 .iter()
-                .map(|kind| build_finder_system_prompt(*kind, with_tools))
+                .map(|kind| build_finder_system_prompt(*kind, with_tools, false))
                 .collect();
             let mut prefixes = Vec::new();
             for (prompt, kind) in prompts.iter().zip(ALL_KINDS) {
@@ -1324,11 +1341,11 @@ mod tests {
 
     #[test]
     fn finder_system_prompt_states_workflow_dismissal_and_scope_rules() {
-        let tools = build_finder_system_prompt(SpecialistKind::Generalist, true);
+        let tools = build_finder_system_prompt(SpecialistKind::Generalist, true, false);
         for kind in ALL_KINDS {
             for prompt in [
-                build_finder_system_prompt(kind, true),
-                build_finder_system_prompt(kind, false),
+                build_finder_system_prompt(kind, true, false),
+                build_finder_system_prompt(kind, false, false),
             ] {
                 // No Finder prompt asks for the model's reasoning: Anthropic's
                 // `reasoning_extraction` classifier declines such requests.
@@ -1392,7 +1409,7 @@ mod tests {
             assert!(tools.contains(name), "{name} missing from the tool prompt");
         }
         for kind in ALL_KINDS {
-            let plain = build_finder_system_prompt(kind, false);
+            let plain = build_finder_system_prompt(kind, false, false);
             for name in [
                 "read_file",
                 "grep",
@@ -1412,11 +1429,11 @@ mod tests {
             assert!(tools.contains(phrase), "{phrase}");
         }
         for kind in ALL_KINDS {
-            let plain = build_finder_system_prompt(kind, false);
+            let plain = build_finder_system_prompt(kind, false, false);
             assert!(plain.contains("Promote or dismiss"), "{kind:?}");
             assert!(!plain.contains("\"dismissed\""), "{kind:?}");
             // The Finder no longer writes a title, a severity or a suggestion (post-verify does).
-            for prompt in [&plain, &build_finder_system_prompt(kind, true)] {
+            for prompt in [&plain, &build_finder_system_prompt(kind, true, false)] {
                 for gone in ["\"severity\"", "\"title\"", "\"suggestion\"", "<Severity>"] {
                     assert!(!prompt.contains(gone), "{kind:?}: {gone}");
                 }

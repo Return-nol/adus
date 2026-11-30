@@ -7,7 +7,8 @@
 
 use std::{sync::Arc, time::Duration};
 
-use adus_db::{ai, connections, repositories, settings};
+use adus_db::{ai, connections, plugins, repositories, settings};
+use adus_plugins::{catalog::PluginId, status::PluginStatus};
 use adus_review::workspace::{parse_git_version, version_supported};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -146,6 +147,16 @@ impl Report {
 /// Jalankan semua pengecekan. Cek inti (Postgres, migrasi, Redis, worker, model, key) yang
 /// gagal berarti `NotRunning`; token connection dan webhook repo yang gagal berarti `Degraded`.
 pub async fn run(state: &AppState) -> Report {
+    run_checks(state, true).await
+}
+
+/// [`run`] for `adus doctor`: the CLI has no live plugin registry (it never installs anything),
+/// so the plugin check is left out.
+pub async fn run_cli(state: &AppState) -> Report {
+    run_checks(state, false).await
+}
+
+async fn run_checks(state: &AppState, with_plugins: bool) -> Report {
     let mut core = Vec::new();
     let mut extra = Vec::new();
 
@@ -172,6 +183,11 @@ pub async fn run(state: &AppState) -> Report {
     let e = extra.len();
     check_git_binary(&mut extra).await;
     tag(&mut extra, e, Group::Infrastructure);
+    if with_plugins {
+        let e = extra.len();
+        check_plugins(state, &mut extra).await;
+        tag(&mut extra, e, Group::Integrations);
+    }
 
     let verdict = if core.iter().any(|c| c.status == Status::Fail) {
         Verdict::NotRunning
@@ -418,6 +434,47 @@ async fn check_git(state: &AppState, out: &mut Vec<Check>) {
     }
 }
 
+/// Codegraph, only when an admin switched it on. Never `Fail`: reviews run without the index tools.
+async fn check_plugins(state: &AppState, out: &mut Vec<Check>) {
+    let id = PluginId::Codegraph;
+    // A database error is already reported by the database check.
+    if !plugins::is_enabled(&state.db, id.as_str())
+        .await
+        .unwrap_or(false)
+    {
+        return;
+    }
+    out.push(codegraph_check(&state.plugins.status(id)));
+}
+
+fn codegraph_check(status: &PluginStatus) -> Check {
+    const IMPACT: &str = "Review agents run without find_symbol / find_callers";
+    match status {
+        PluginStatus::Ready { version } => Check::ok(format!("codegraph: {version}")),
+        PluginStatus::Installing => Check::problem(
+            Status::Warn,
+            "codegraph",
+            IMPACT,
+            "codegraph is still installing; wait for it to finish and check again",
+        ),
+        PluginStatus::NotInstalled => Check::problem(
+            Status::Warn,
+            "codegraph",
+            IMPACT,
+            "codegraph is not installed on this process yet; turn it off and on again in Plugins, or restart `adus serve`",
+        ),
+        PluginStatus::Failed { reason } => Check::problem(
+            Status::Warn,
+            "codegraph",
+            IMPACT,
+            &format!(
+                "codegraph failed to install: {reason}. Turn it off and on again in Plugins to retry, or set ADUS_CODEGRAPH_BIN to a codegraph {} binary",
+                adus_plugins::codegraph::pin::CODEGRAPH_VERSION
+            ),
+        ),
+    }
+}
+
 /// `git` 2.31+ di PATH, untuk clone review. Tanpa itu review tetap jalan dengan diff saja,
 /// jadi hanya `Warn`.
 async fn check_git_binary(out: &mut Vec<Check>) {
@@ -476,4 +533,38 @@ pub fn print_report(report: &Report) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_codegraph_warns_with_the_reason() {
+        let check = codegraph_check(&PluginStatus::Failed {
+            reason: "download failed".into(),
+        });
+        assert_eq!(
+            (check.name.as_str(), check.status),
+            ("codegraph", Status::Warn)
+        );
+        assert_eq!(
+            check.impact.as_deref(),
+            Some("Review agents run without find_symbol / find_callers")
+        );
+        let fix = check.fix.unwrap_or_default();
+        assert!(fix.contains("download failed"), "{fix}");
+        assert!(fix.contains("ADUS_CODEGRAPH_BIN"), "{fix}");
+    }
+
+    #[test]
+    fn ready_codegraph_is_ok_with_its_version() {
+        let check = codegraph_check(&PluginStatus::Ready {
+            version: "1.6.7".into(),
+        });
+        assert_eq!(
+            (check.name.as_str(), check.status),
+            ("codegraph: 1.6.7", Status::Ok)
+        );
+    }
 }

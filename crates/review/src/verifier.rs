@@ -28,8 +28,8 @@ use crate::engine::is_retryable;
 use crate::finder::FinderPass;
 use crate::parse::{FindingCategory, Suggestion, first_json_value, parse_bool_field};
 use crate::prompt::{
-    MAX_DESCRIPTION_CHARS_DIFF_ONLY, diff_block, format_memories, format_pr_description,
-    format_rules, or_none, wrap,
+    MAX_DESCRIPTION_CHARS_DIFF_ONLY, REPO_TOOLS_SLOT, diff_block, format_memories,
+    format_pr_description, format_rules, or_none, repo_tools_sentence, wrap,
 };
 use crate::redact::log_rationale;
 use crate::specialists::SpecialistKind;
@@ -613,7 +613,7 @@ async fn verify_with_tools(
     prompt: String,
     config: &AgentConfig,
 ) -> Result<AgentOutcome<Verdict>, AgentError> {
-    let system = build_system_prompt(true);
+    let system = build_system_prompt(true, toolbox.has_code_index());
     let llm = ctx.for_agent(&system, Some(VERIFY_EFFORT));
     run_react_loop(&llm, AgentTools::Full(toolbox), submit, config, prompt).await
 }
@@ -634,7 +634,7 @@ fn agent_outcome(result: Result<AgentOutcome<Verdict>, AgentError>) -> Outcome {
 }
 
 async fn verify_diff_only(ctx: LlmContext<'_>, submit: &SubmitVerdict, prompt: String) -> Outcome {
-    let system = build_system_prompt(false);
+    let system = build_system_prompt(false, false);
     match ctx
         .single_turn(
             "verify_diff_only",
@@ -793,7 +793,7 @@ When the evidence is not enough to refute the finding, keep it. You only decide 
 </Verdict>"#;
 
 const VERIFIER_WORKFLOW_TOOLS: &str = r#"<Workflow>
-You can read the repository at the pull request's head commit with read_file, grep, list_dir and find_files. <code_context> already shows the lines around the finding. Before you drop a finding, check the definitions, types, callers, upstream guards or tests it depends on. You may batch up to 4 independent tool calls in one turn to check definitions, callers, guards or tests in parallel. Make every tool call answer a specific question; your steps are limited, so call submit_verdict before you run out.
+{repo_tools} <code_context> already shows the lines around the finding. Before you drop a finding, check the definitions, types, callers, upstream guards or tests it depends on. You may batch up to 4 independent tool calls in one turn to check definitions, callers, guards or tests in parallel. Make every tool call answer a specific question; your steps are limited, so call submit_verdict before you run out.
 </Workflow>"#;
 
 const VERIFIER_WORKFLOW_DIFF_ONLY: &str = r#"<Workflow>
@@ -817,11 +817,17 @@ Respond with ONLY a JSON object, no prose and no markdown fences: {"keep": true 
 const VERIFIER_TASK_TOOLS: &str = "Verify the finding in <candidate>, investigating with the repository tools as needed, then call submit_verdict.";
 const VERIFIER_TASK_DIFF_ONLY: &str = "Verify the finding in <candidate> using only the information above, and respond with the JSON object.";
 
-fn build_system_prompt(with_tools: bool) -> String {
+fn build_system_prompt(with_tools: bool, has_code_index: bool) -> String {
     let (workflow, output) = if with_tools {
-        (VERIFIER_WORKFLOW_TOOLS, VERIFIER_OUTPUT_TOOLS)
+        (
+            VERIFIER_WORKFLOW_TOOLS.replace(REPO_TOOLS_SLOT, repo_tools_sentence(has_code_index)),
+            VERIFIER_OUTPUT_TOOLS,
+        )
     } else {
-        (VERIFIER_WORKFLOW_DIFF_ONLY, VERIFIER_OUTPUT_DIFF_ONLY)
+        (
+            VERIFIER_WORKFLOW_DIFF_ONLY.to_owned(),
+            VERIFIER_OUTPUT_DIFF_ONLY,
+        )
     };
     format!(
         "{VERIFIER_ROLE}\n\n{VERIFIER_DROP_RULES}\n\n{workflow}\n\n{VERIFIER_UNTRUSTED_INPUT}\n\n{output}"
@@ -1801,7 +1807,7 @@ mod tests {
 
     #[test]
     fn system_prompt_states_verdict_rules() {
-        let system = build_system_prompt(true);
+        let system = build_system_prompt(true, false);
         assert!(system.contains(
             "Findings that cite a team rule or a repository instruction are never dropped as style"
         ));

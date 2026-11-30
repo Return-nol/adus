@@ -7,12 +7,6 @@
 //! re-validated against the clone before it is shown: a path outside the clone, a secret file,
 //! `.git` or `.codegraph` is dropped.
 
-// The engine starts the index and attaches it to the toolbox in the next task.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the engine starts the index in the next task")
-)]
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -129,6 +123,7 @@ impl CodeIndex {
     }
 
     /// The current state, without waiting.
+    #[cfg(test)]
     pub(crate) fn state(&self) -> IndexState {
         let current = self.state.borrow().clone();
         // The build task ended without reporting (it panicked): nothing will ever change this.

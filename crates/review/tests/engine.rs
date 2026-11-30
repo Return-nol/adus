@@ -14,6 +14,10 @@ use adus_db::rules::{self, KnowledgeScope, NewRule};
 use adus_git::{ConnectionKind, FileStatus, GitError, PrThread, PrThreadComment};
 use adus_llm::ReasoningEffort;
 use adus_llm::router::ChatError;
+use adus_plugins::backend::{Canned, CodeIndexBackend};
+use adus_plugins::catalog::PluginId;
+use adus_plugins::registry::{PluginRegistry, Trigger as PluginTrigger};
+use adus_plugins::status::PluginStatus;
 use adus_review::engine::{EngineError, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT};
 use adus_review::workspace::WorkspaceError;
 use common::{FakeGit, PAT, conn_status, pr};
@@ -3271,4 +3275,81 @@ async fn review_applies_precedents_to_comments_counts_and_threads(pool: PgPool) 
     let t0 = threads.iter().find(|t| t.line == Some(2)).unwrap();
     assert_eq!(t0.severity, Severity::Info);
     assert!(t0.body.contains("**Precedent:**"));
+}
+
+// ---- codegraph plugin: find_symbol / find_callers offered only when enabled and ready ----
+
+const INDEX_GUIDANCE: &str = "Prefer find_symbol and find_callers to locate definitions and call sites; use grep for strings, config keys, SQL and other text.";
+
+/// A registry whose codegraph install already finished (canned backend).
+async fn ready_codegraph() -> PluginRegistry {
+    let registry = PluginRegistry::with_fake_installer(
+        vec![Ok(CodeIndexBackend::Canned(Canned::default()))],
+        Duration::ZERO,
+    );
+    registry.reconcile(PluginId::Codegraph, true, PluginTrigger::Startup);
+    for _ in 0..200 {
+        if matches!(
+            registry.status(PluginId::Codegraph),
+            PluginStatus::Ready { .. }
+        ) {
+            return registry;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the fake install never finished");
+}
+
+/// Runs one review with the codegraph switch at `enabled` and returns the Verifier's and the
+/// Finder's first calls.
+async fn first_calls_with_codegraph(
+    pool: &PgPool,
+    enabled: bool,
+) -> (support::ChatCall, support::ChatCall) {
+    let mut s = setup_files(pool, vec![file("src/login.rs", PATCH_234)]).await;
+    s.engine.plugins = ready_codegraph().await;
+    adus_db::plugins::set_enabled(pool, "codegraph", enabled)
+        .await
+        .unwrap();
+    s.enable_clone(&[("src/login.rs", "a\nb\nc\nd\nfn after_hunk() {}\n")]);
+    s.chat.finder(Reply::Tools(vec![(
+        "read_file".into(),
+        json!({"path": "src/login.rs"}),
+    )]));
+    s.chat.finder(Reply::submit(json!([finding_json(
+        "src/login.rs",
+        2,
+        "critical",
+        "Real bug"
+    )])));
+
+    let id = run(&s, Trigger::Opened).await.unwrap();
+
+    assert_eq!(review(pool, id).await.status, ReviewStatus::Done);
+    let finder = s.chat.finder_calls().remove(0);
+    let verifier = s.chat.verifier_calls().remove(0);
+    (finder, verifier)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn enabled_ready_codegraph_adds_the_symbol_tools_and_guidance(pool: PgPool) {
+    let (finder, verifier) = first_calls_with_codegraph(&pool, true).await;
+    for call in [&finder, &verifier] {
+        assert!(call.tools.contains(&"find_symbol".to_string()), "{call:?}");
+        assert!(call.tools.contains(&"find_callers".to_string()));
+        assert!(call.system.contains(INDEX_GUIDANCE));
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn disabled_codegraph_leaves_the_tools_and_prompts_unchanged(pool: PgPool) {
+    let (finder, verifier) = first_calls_with_codegraph(&pool, false).await;
+    for call in [&finder, &verifier] {
+        assert!(!call.tools.contains(&"find_symbol".to_string()), "{call:?}");
+        assert!(!call.system.contains("find_symbol"));
+        assert!(
+            call.system
+                .contains("read_file, grep, list_dir and find_files.")
+        );
+    }
 }
