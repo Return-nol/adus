@@ -4,19 +4,15 @@
 
 <script lang="ts">
 	import type { Attachment } from 'svelte/attachments';
-	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { navBandClass, navPillClass, navRowClass } from './pill.js';
 
 	let {
 		sections,
-		label,
-		loading = false
+		label
 	}: {
 		/** Each `id` must be the DOM id of a section on the page (e.g. a `Section.Root` id). */
 		sections: readonly NavSection[];
 		label: string;
-		/** Render skeleton pills instead of links. */
-		loading?: boolean;
 	} = $props();
 
 	let active = $state('');
@@ -33,10 +29,9 @@
 	}
 
 	// Highlight the pill of the section in the upper part of the viewport, and keep it in view
-	// when the bar scrolls sideways on narrow screens. Re-attaches when `sections` or `loading`
+	// when the bar scrolls sideways on narrow screens. Re-attaches when `sections`
 	// change.
 	const trackSections: Attachment<HTMLElement> = (bar) => {
-		if (loading) return;
 		const observer = new IntersectionObserver(
 			(entries) => {
 				for (const entry of entries) {
@@ -56,30 +51,16 @@
 </script>
 
 <div class={navBandClass}>
-	<nav
-		{@attach trackSections}
-		aria-label={label}
-		aria-busy={loading || undefined}
-		class={navRowClass}
-	>
-		{#if loading}
-			{#each sections as s (s.id)}
-				<Skeleton
-					class="h-7 shrink-0 rounded-full"
-					style={`width: ${s.label.length * 0.5 + 1.5}rem`}
-				/>
-			{/each}
-		{:else}
-			{#each sections as s (s.id)}
-				<a
-					href={`#${s.id}`}
-					data-section={s.id}
-					aria-current={current === s.id ? 'true' : undefined}
-					class={navPillClass(current === s.id)}
-				>
-					{s.label}
-				</a>
-			{/each}
-		{/if}
+	<nav {@attach trackSections} aria-label={label} class={navRowClass}>
+		{#each sections as s (s.id)}
+			<a
+				href={`#${s.id}`}
+				data-section={s.id}
+				aria-current={current === s.id ? 'true' : undefined}
+				class={navPillClass(current === s.id)}
+			>
+				{s.label}
+			</a>
+		{/each}
 	</nav>
 </div>
