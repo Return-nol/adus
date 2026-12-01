@@ -629,10 +629,10 @@ async fn post_review_thread_context_has_leading_slash() {
             },
         })
     );
-    // Ringkasan = thread tanpa threadContext.
+    // Ringkasan = thread tanpa threadContext, dibuat closed supaya tidak memblok merge.
     assert_eq!(
         threads[1],
-        json!({ "comments": [{ "content": "summary", "commentType": 1 }], "status": 1 })
+        json!({ "comments": [{ "content": "summary", "commentType": 1 }], "status": 4 })
     );
 }
 
@@ -710,7 +710,7 @@ async fn post_comment_posts_thread_without_context() {
     Mock::given(method("POST"))
         .and(path(format!("{REPO_BASE}/pullRequests/7/threads")))
         .and(body_json(
-            json!({ "comments": [{ "content": "hi", "commentType": 1 }], "status": 1 }),
+            json!({ "comments": [{ "content": "hi", "commentType": 1 }], "status": 4 }),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 1 })))
         .expect(1)
