@@ -262,7 +262,13 @@ fn finder_fields(with_tools: bool) -> String {
 - "start_line" (optional): when the problem spans several lines, the first of them: a "+" or " " line in the same diff hunk, strictly less than "line". Leave it out for a single-line problem.
 - "line": the line number in the NEW file. Every "+" and " " line in <diffs> starts with its new-file line number; use the number of a "+" line (the last line of the span when "start_line" is set).
 - "category": "bug", "security", "performance", or "repo_instruction" when the finding breaks {broken}.
-- "body": the concrete trigger, the impact, and the code path (symbols and file paths) through which it fails, then the fix. It is posted as written, so state the failure plainly and never give vague advice.
+- "body": the finding, written for the developer who reads it in the pull request. It is posted as written, so:
+  - First sentence: what breaks, for whom, and when. A reader must be able to act on that sentence alone.
+  - Then the cause: at most 2-3 sentences naming the symbols, files and line numbers through which it fails.
+  - Last, in its own paragraph: "**Fix:** " and exactly one recommendation, with no "or" alternatives.
+  - Use active voice, positive statements and concrete words ("returns null", not "an issue may occur"). State each fact once.
+  - No filler or hype words (crucial, robust, seamless, leverage, ensure, "it's important to note"), no hedging (vague "may", "might", "possibly"), no emoji, and no bold except the "**Fix:**" label. A premise you could not confirm is not hedging: state it once, plainly.
+  - Aim for under 100 words; go longer only when the code path needs it.
 - "precedent" (optional): the `[index]` of the exception or fix pattern in <memories> that this finding matches."#
     )
 }
@@ -969,6 +975,19 @@ mod tests {
         SpecialistKind::Security,
         SpecialistKind::Performance,
     ];
+
+    #[test]
+    fn finder_body_rules_reach_every_finder_variant() {
+        for kind in ALL_KINDS {
+            for with_tools in [true, false] {
+                let p = build_finder_system_prompt(kind, with_tools, false);
+                assert!(p.contains("**Fix:**"), "{kind:?} {with_tools}");
+                assert!(p.contains("under 100 words"), "{kind:?} {with_tools}");
+                // "No hedging" must not override "say which premise is unproven".
+                assert!(p.contains("is not hedging"), "{kind:?} {with_tools}");
+            }
+        }
+    }
 
     #[test]
     fn tool_enabled_finder_omits_rules_while_diff_only_keeps_them() {

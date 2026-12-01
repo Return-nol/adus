@@ -268,10 +268,16 @@ fn numeric_id(id: &str) -> Result<i64, GitError> {
 }
 
 /// Thread status `1` = active; `commentType` 1 = text.
-fn thread_body(content: &str, context: Option<Value>) -> Value {
+/// Azure `CommentThreadStatus` of a finding thread, which waits for the developer.
+const THREAD_ACTIVE: i64 = 1;
+/// Azure `CommentThreadStatus` of an informational thread (summary, command reply): created
+/// closed so an "all comments resolved" branch policy does not block the merge.
+const THREAD_CLOSED: i64 = 4;
+
+fn thread_body(content: &str, context: Option<Value>, status: i64) -> Value {
     let mut body = json!({
         "comments": [{ "content": content, "commentType": 1 }],
-        "status": 1,
+        "status": status,
     });
     if let Some(ctx) = context {
         body["threadContext"] = ctx;
@@ -723,8 +729,9 @@ impl GitProvider for AzureProvider {
         self.with_patches(repo, base_sha, head_sha, changes).await
     }
 
-    /// Satu thread per komentar inline (path diberi `/` di depan), lalu satu thread ringkasan
-    /// tanpa `threadContext`. Ids come from each created thread and its first comment.
+    /// Satu thread per komentar inline (path diberi `/` di depan, status active), lalu satu
+    /// thread ringkasan tanpa `threadContext`, created closed so it never blocks the merge.
+    /// Ids come from each created thread and its first comment.
     async fn post_review(
         &self,
         repo: &RepoRef,
@@ -744,7 +751,11 @@ impl GitProvider for AzureProvider {
                 "rightFileEnd": { "line": c.line, "offset": end_offset },
             });
             let resp = self
-                .post_thread(repo, pr.number, &thread_body(&c.body, Some(context)))
+                .post_thread(
+                    repo,
+                    pr.number,
+                    &thread_body(&c.body, Some(context), THREAD_ACTIVE),
+                )
                 .await?;
             // The thread is already on the PR: an unreadable response must not fail the review,
             // or the retry would post every thread again. Unknown ids stay empty.
@@ -767,7 +778,7 @@ impl GitProvider for AzureProvider {
                 comment_id: comment_id.unwrap_or_default(),
             });
         }
-        self.post_thread(repo, pr.number, &thread_body(summary, None))
+        self.post_thread(repo, pr.number, &thread_body(summary, None, THREAD_CLOSED))
             .await?;
         Ok(posted)
     }
@@ -821,13 +832,14 @@ impl GitProvider for AzureProvider {
         Ok(thread.into_thread())
     }
 
+    /// A closed thread without `threadContext`: every `post_comment` is informational.
     async fn post_comment(
         &self,
         repo: &RepoRef,
         pr_number: i64,
         body: &str,
     ) -> Result<(), GitError> {
-        self.post_thread(repo, pr_number, &thread_body(body, None))
+        self.post_thread(repo, pr_number, &thread_body(body, None, THREAD_CLOSED))
             .await?;
         Ok(())
     }
