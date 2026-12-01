@@ -17,7 +17,7 @@ column's edges, where `overflow-x-clip` in +layout.svelte cuts them. -->
 <div
 	bind:this={ref}
 	data-slot="page"
-	class={cn('mx-auto w-full max-w-page', className)}
+	class={cn('mx-auto w-full max-w-page 2xl:max-w-page-wide', className)}
 	{...restProps}
 >
 	{@render children?.()}

@@ -22,7 +22,7 @@ them on phones. -->
 	class={cn(
 		'relative mb-5 grid grid-cols-1 items-start gap-x-6 gap-y-1 sm:has-data-[slot=page-actions]:grid-cols-[minmax(0,1fr)_auto]',
 		divider &&
-			'mb-6 pb-6 before:absolute before:-right-[100vw] before:bottom-0 before:-left-[100vw] before:border-b before:border-border/80',
+			'mb-6 pb-10 before:absolute before:right-[-100vw] before:bottom-0 before:left-[-100vw] before:border-b before:border-border/80',
 		className
 	)}
 	{...restProps}

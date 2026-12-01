@@ -68,8 +68,10 @@
 }
 
 @theme inline {
-	/* Page column width (`max-w-page`), shared by every dashboard page via `Page.Root`. */
+	/* Page column width, shared by every dashboard page via `Page.Root`. */
 	--container-page: 60rem;
+	/* Same as above but for wide-screen container */
+	--container-page-wide: 64rem;
 	/* Height of the sticky top bar (`h-topbar`, `top-topbar`). */
 	--spacing-topbar: 3.5rem;
 	/* Scroll offset for in-page anchors: the top bar plus the sticky pill band (`scroll-mt-anchor`). */

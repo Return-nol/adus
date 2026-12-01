@@ -12,7 +12,7 @@
 	<!-- While data loads the current page stays, dimmed (after 150 ms, so quick loads don't flicker). -->
 	<main
 		class={[
-			'mx-auto w-full max-w-6xl flex-1 px-5 py-6 transition-opacity sm:px-8 sm:py-8',
+			'mx-auto w-full max-w-6xl 2xl:max-w-7xl flex-1 px-5 py-6 transition-opacity sm:px-8 sm:py-8',
 			loading.active && 'opacity-60 delay-150'
 		]}
 		aria-busy={loading.active}

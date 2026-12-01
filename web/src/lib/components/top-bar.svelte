@@ -76,7 +76,7 @@
 
 	const headerClass =
 		'sticky top-0 z-30 h-topbar border-b border-border/80 bg-background/90 backdrop-blur-md';
-	const rowClass = 'mx-auto flex h-full max-w-6xl items-center gap-3 px-5 sm:px-8';
+	const rowClass = 'mx-auto flex h-full max-w-6xl 2xl:max-w-7xl items-center gap-3 px-5 sm:px-8';
 	const avatarClass =
 		'relative inline-flex size-8 shrink-0 items-center overflow-hidden justify-center rounded-full border border-border bg-muted text-xs font-semibold text-foreground transition-colors outline-none hover:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/50';
 	// ThemeToggle sizes its own buttons at text-xs; the top bar keeps every label at text-sm or larger.
@@ -150,8 +150,7 @@
 								</Button>
 							{/snippet}
 						</DropdownMenu.Trigger>
-						<DropdownMenu.Content align="end" class="w-72">
-							<DropdownMenu.Label class="text-sm">Administration</DropdownMenu.Label>
+						<DropdownMenu.Content align="end" class="w-72 space-y-1">
 							{#each adminLinks as link (link.href)}
 								<DropdownMenu.Item
 									class={cn('items-start py-2', isActive(link.href) && 'bg-muted')}
@@ -165,7 +164,7 @@
 											<link.icon class="mt-0.5 text-muted-foreground" />
 											<span class="grid gap-0.5">
 												<span class="text-sm font-semibold">{link.label}</span>
-												<span class="text-sm text-muted-foreground">{link.description}</span>
+												<span class="text-xs text-muted-foreground">{link.description}</span>
 											</span>
 										</a>
 									{/snippet}
@@ -191,14 +190,14 @@
 							<a href={profileLink.href} {...props}><RiUserLine /> {profileLink.label}</a>
 						{/snippet}
 					</DropdownMenu.Item>
-					<DropdownMenu.Label class="text-sm">Theme</DropdownMenu.Label>
-					<div class="px-1.5 pb-1.5">
-						<ThemeToggle class={themeClass} />
-					</div>
-					<DropdownMenu.Separator />
 					<DropdownMenu.Item variant="destructive" onSelect={logout}>
 						<RiLogoutBoxRLine /> Log out
 					</DropdownMenu.Item>
+					<DropdownMenu.Separator />
+					<DropdownMenu.Label class="text-xs">Theme</DropdownMenu.Label>
+					<div class="px-1.5 pb-1.5">
+						<ThemeToggle class={themeClass} />
+					</div>
 				</DropdownMenu.Content>
 			</DropdownMenu.Root>
 

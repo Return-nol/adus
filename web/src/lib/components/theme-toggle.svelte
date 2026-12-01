@@ -51,7 +51,7 @@
 			title={opt.title}
 			onclick={opt.select}
 			class={cn(
-				'inline-flex items-center justify-center gap-1.5 rounded-[4px] text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+				'inline-flex items-center justify-center gap-1.5 rounded-[4px] text-xs! font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
 				compact ? 'size-7' : 'px-2 py-1.5',
 				active
 					? 'bg-background text-foreground shadow-xs ring-1 ring-border/70'
