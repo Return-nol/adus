@@ -1,6 +1,6 @@
 # Concise PR comments and closed informational threads
 
-Date: 2026-12-01 · Status: approved · Size: small change
+Date: 2026-12-01 · Status: implemented · Size: small change
 
 ## Intent
 
