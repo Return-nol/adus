@@ -20,7 +20,7 @@ use adus_db::review_threads::{self, NewReviewThread};
 use adus_db::reviews::{self, NewReview, ReviewStatus};
 use adus_db::rules::Rule;
 use adus_db::settings::Settings;
-use adus_db::{ai, memories, rules, settings};
+use adus_db::{ai, memories, plugins, rules, settings};
 use adus_git::diff::{added_line_count, intersect_hunks, right_line_end_offset};
 use adus_git::{
     FileDiff, FileStatus, GitError, GitProvider, GitProviderFactory, InlineComment, PostedComment,
@@ -28,12 +28,15 @@ use adus_git::{
 };
 use adus_llm::ReasoningEffort;
 use adus_llm::router::{ChatError, ChatService, UsageContext};
+use adus_plugins::catalog::PluginId;
+use adus_plugins::registry::PluginRegistry;
 use sqlx::PgPool;
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::agent::LlmContext;
 use crate::budget::TokenBudget;
+use crate::code_index::CodeIndex;
 use crate::dedup::{DedupOutcome, deduplicate_findings};
 use crate::discussion::threads_for_dedup;
 use crate::enrich::enrich_suggestions;
@@ -54,7 +57,7 @@ use crate::severity::{classify_severity, fill_unclassified};
 use crate::small_pr::is_small_pr;
 use crate::tools::Toolbox;
 use crate::verifier::{CandidateFinding, VerificationReport, VerifyInput, verify_candidates};
-use crate::workspace::{RepoCloner, WorkspaceError};
+use crate::workspace::{RepoCloner, RepoWorkspace, WorkspaceError};
 
 /// Budget of one Generalist review (`Engine::review_timeout`), small PRs included.
 pub const REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -65,6 +68,11 @@ pub const SPECIALISTS_REVIEW_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// review's budget (the budget starts after it), so the backstop in `review_pr` and the worker's
 /// `JOB_TIMEOUT` both leave room for it.
 pub const VALIDATE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Cap of the per-review code index build. It runs beside the review, so it must end well before
+/// the review's own budget.
+pub const CODEGRAPH_INDEX_TIMEOUT: Duration = adus_plugins::codegraph::CODEGRAPH_INDEX_TIMEOUT;
+const _: () = assert!(CODEGRAPH_INDEX_TIMEOUT.as_secs() < REVIEW_TIMEOUT.as_secs());
 
 /// Summary note when the clone failed (not for auth) and the review saw only the diff.
 const CODEBASE_UNAVAILABLE: &str = "Codebase context unavailable — reviewed diff only";
@@ -97,6 +105,8 @@ pub struct Engine {
     /// Cap of push validation, which runs before the review budget starts. Production:
     /// `VALIDATE_TIMEOUT`.
     pub validate_timeout: Duration,
+    /// Optional plugins (codegraph); a review reads the admin's switch and the local status.
+    pub plugins: PluginRegistry,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -721,6 +731,26 @@ impl Engine {
         }
     }
 
+    /// The review's toolbox. When the codegraph plugin is switched on and installed on this
+    /// process, the code index starts building in the background and the toolbox offers
+    /// `find_symbol` and `find_callers`; otherwise only the four read-only tools.
+    async fn toolbox_for(&self, workspace: Arc<RepoWorkspace>) -> Toolbox {
+        let toolbox = Toolbox::new(Arc::clone(&workspace));
+        let enabled = match plugins::is_enabled(&self.db, PluginId::Codegraph.as_str()).await {
+            Ok(enabled) => enabled,
+            Err(err) => {
+                tracing::debug!(error = %err, "could not read the plugin switch; codegraph off");
+                false
+            }
+        };
+        match self.plugins.codegraph_for_review(enabled) {
+            Some(backend) => toolbox.with_code_index(
+                CodeIndex::start(backend, workspace, CODEGRAPH_INDEX_TIMEOUT).await,
+            ),
+            None => toolbox,
+        }
+    }
+
     /// The time budget of a review in `mode` (the effective mode, after the small-PR force).
     fn budget(&self, mode: ReviewMode) -> Duration {
         match mode {
@@ -788,7 +818,10 @@ impl Engine {
         let batches = batch_targets(&files, s.rules, MAX_BATCH_CHARS);
         // One cache for every agent of this review: the Finder, the Verifier and the rule
         // collectors (the shard calls read their head file past it).
-        let toolbox = workspace.map(Toolbox::new);
+        let toolbox = match workspace {
+            Some(workspace) => Some(self.toolbox_for(workspace).await),
+            None => None,
+        };
 
         let input = FinderInput {
             pr: s.pr,

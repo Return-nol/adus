@@ -38,9 +38,13 @@ RUN cargo build --release -p adus
 # 4. Runtime image.
 FROM debian:trixie-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git \
+    && apt-get install -y --no-install-recommends ca-certificates git libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin adus
+    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin adus \
+    && mkdir -p /var/lib/adus \
+    && chown adus:adus /var/lib/adus
+# Plugin downloads (the codegraph build, ~300 MB) live here; mount a volume to keep them across restarts.
+ENV ADUS_DATA_DIR=/var/lib/adus
 COPY --from=build /app/target/release/adus /usr/local/bin/adus
 USER adus
 EXPOSE 8000

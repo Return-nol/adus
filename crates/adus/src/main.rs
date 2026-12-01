@@ -8,6 +8,10 @@ use adus_core::{
 };
 use adus_git::{GitProviderFactory, HttpGitProviderFactory};
 use adus_llm::router::{ChatService, LlmRouter};
+use adus_plugins::{
+    catalog::PluginId,
+    registry::{PluginRegistry, RegistryConfig, Trigger as PluginTrigger},
+};
 use adus_queue::Queue;
 use adus_review::engine::{Engine, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT};
 use adus_review::workspace::{GitCliCloner, cleanup_orphaned_workspaces};
@@ -23,6 +27,9 @@ use tracing_subscriber::EnvFilter;
 
 /// Setelah sinyal berhenti, job yang sedang jalan diberi waktu selama ini untuk selesai.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+
+/// Codegraph release downloads are redirected by GitHub; the client follows at most this many.
+const PLUGIN_DOWNLOAD_REDIRECTS: usize = 5;
 
 /// Probe `/healthz` dibatasi waktu ini, supaya `HEALTHCHECK` Docker tidak menggantung.
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
@@ -117,6 +124,18 @@ async fn build_state(
     let git: Arc<dyn GitProviderFactory> = Arc::new(HttpGitProviderFactory::new(http.clone()));
     let chat: Arc<dyn ChatService> =
         Arc::new(LlmRouter::new(db.clone(), cipher.clone(), http.clone()));
+    // Its own client: GitHub release downloads redirect, and `http` above must not follow
+    // redirects. Building the registry installs nothing; only `serve` reconciles it.
+    let plugins = PluginRegistry::new(RegistryConfig {
+        data_dir: config.data_dir.clone(),
+        codegraph_bin: config.codegraph_bin.clone(),
+        http: reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::limited(
+                PLUGIN_DOWNLOAD_REDIRECTS,
+            ))
+            .build()?,
+    });
     Ok(AppState {
         db,
         cipher,
@@ -126,10 +145,14 @@ async fn build_state(
         queue,
         chat,
         doctor: DoctorCache::default(),
+        plugins,
     })
 }
 
 async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
+    // First thing, before any secret is read: same-uid children (git, codegraph) must not be
+    // able to read this process's environment or memory.
+    let non_dumpable = mark_non_dumpable();
     let rust_log = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
     let directives = if args.trace {
         format!("{rust_log},{TRACE_DIRECTIVES}")
@@ -141,6 +164,9 @@ async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         // No colour codes when the log is redirected to a file.
         .with_ansi(std::io::stdout().is_terminal())
         .init();
+    if let Err(err) = non_dumpable {
+        tracing::warn!(error = %err, "could not mark the process non-dumpable");
+    }
     if args.trace {
         tracing::warn!(
             "--trace is on: every LLM prompt and reply is logged, including source code"
@@ -148,6 +174,16 @@ async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let state = build_state(Config::from_env()?, true).await?;
+    // Install (or find) codegraph in the background when an admin switched it on.
+    let codegraph_on = adus_db::plugins::is_enabled(&state.db, PluginId::Codegraph.as_str())
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "could not read the plugin switches; treating codegraph as off");
+            false
+        });
+    state
+        .plugins
+        .reconcile(PluginId::Codegraph, codegraph_on, PluginTrigger::Startup);
     // Sebelum worker jalan: review yang tertinggal `queued`/`running` dari proses sebelumnya.
     match adus_db::reviews::fail_stale(&state.db).await {
         Ok(0) => {}
@@ -170,6 +206,7 @@ async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         review_timeout: REVIEW_TIMEOUT,
         specialists_review_timeout: SPECIALISTS_REVIEW_TIMEOUT,
         validate_timeout: VALIDATE_TIMEOUT,
+        plugins: state.plugins.clone(),
     });
 
     let shutdown = CancellationToken::new();
@@ -245,6 +282,18 @@ async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// `PR_SET_DUMPABLE = 0` on Linux; nothing elsewhere.
+#[cfg(target_os = "linux")]
+fn mark_non_dumpable() -> std::io::Result<()> {
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mark_non_dumpable() -> std::io::Result<()> {
+    Ok(())
+}
+
 fn check_config() -> ExitCode {
     let vars: HashMap<String, String> = std::env::vars().collect();
     let issues = config::check(&vars);
@@ -272,7 +321,7 @@ async fn doctor() -> ExitCode {
         )),
     };
     let report = match state {
-        Ok(state) => doctor::run(&state).await,
+        Ok(state) => doctor::run_cli(&state).await,
         Err(report) => report,
     };
     print!("{}", doctor::print_report(&report));

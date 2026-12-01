@@ -1,0 +1,159 @@
+[
+  {
+    "node": {
+      "id": "struct:728182a6b875296feed1d191d62bf613",
+      "kind": "struct",
+      "name": "Cache",
+      "qualifiedName": "Cache",
+      "filePath": "src/cache.rs",
+      "language": "rust",
+      "startLine": 4,
+      "endLine": 6,
+      "startColumn": 0,
+      "endColumn": 1,
+      "docstring": "An in-memory key/value cache.",
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1796053938910
+    },
+    "score": 99.49957361131034
+  },
+  {
+    "node": {
+      "id": "file:src/cache.rs",
+      "kind": "file",
+      "name": "cache.rs",
+      "qualifiedName": "src/cache.rs",
+      "filePath": "src/cache.rs",
+      "language": "rust",
+      "startLine": 1,
+      "endLine": 33,
+      "startColumn": 0,
+      "endColumn": 0,
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1796053938910
+    },
+    "score": 42.500257872530526
+  },
+  {
+    "node": {
+      "id": "method:19b3ec9612a866ebac37aee3267e170e",
+      "kind": "method",
+      "name": "new",
+      "qualifiedName": "Cache::new",
+      "filePath": "src/cache.rs",
+      "language": "rust",
+      "startLine": 9,
+      "endLine": 13,
+      "startColumn": 4,
+      "endColumn": 5,
+      "signature": "() -> Self",
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "returnType": "self",
+      "updatedAt": 1796053938910
+    },
+    "score": 23.45147025585226
+  },
+  {
+    "node": {
+      "id": "method:41ffd9c4c41183897109ca4aba3da0a5",
+      "kind": "method",
+      "name": "fetch",
+      "qualifiedName": "Cache::fetch",
+      "filePath": "src/cache.rs",
+      "language": "rust",
+      "startLine": 21,
+      "endLine": 26,
+      "startColumn": 4,
+      "endColumn": 5,
+      "signature": "(&self, key: &str) -> Option<String>",
+      "visibility": "private",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "returnType": "Option",
+      "updatedAt": 1796053938910
+    },
+    "score": 23.428667128232924
+  },
+  {
+    "node": {
+      "id": "method:12c79993e73a59a374a27cc7a2a5c523",
+      "kind": "method",
+      "name": "insert",
+      "qualifiedName": "Cache::insert",
+      "filePath": "src/cache.rs",
+      "language": "rust",
+      "startLine": 15,
+      "endLine": 17,
+      "startColumn": 4,
+      "endColumn": 5,
+      "signature": "(&mut self, key: &str, value: &str)",
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1796053938910
+    },
+    "score": 23.423321781292714
+  },
+  {
+    "node": {
+      "id": "function:cd89ae4506c0c66b8f21bfccb8cd4b70",
+      "kind": "function",
+      "name": "lookup",
+      "qualifiedName": "lookup",
+      "filePath": "src/report.rs",
+      "language": "rust",
+      "startLine": 5,
+      "endLine": 8,
+      "startColumn": 0,
+      "endColumn": 1,
+      "docstring": "Looks up a key the same way `Cache::insert` stores it.",
+      "signature": "(cache: &Cache, key: &str) -> Option<String>",
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "returnType": "Option",
+      "updatedAt": 1796053938913
+    },
+    "score": 10.37638742919374
+  },
+  {
+    "node": {
+      "id": "import:5439c2c0a239ce092b48ac3b4ebb147d",
+      "kind": "import",
+      "name": "crate",
+      "qualifiedName": "crate",
+      "filePath": "src/report.rs",
+      "language": "rust",
+      "startLine": 1,
+      "endLine": 1,
+      "startColumn": 0,
+      "endColumn": 41,
+      "signature": "use crate::cache::{normalize_key, Cache};",
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1796053938913
+    },
+    "score": 1.4106274616017038
+  }
+]

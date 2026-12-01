@@ -12,6 +12,7 @@ use adus_git::{
     PostedComment, PrThread, PullRequest, RemoteRepo, RepoRef, ThreadRef, ThreadStatus,
 };
 use adus_llm::router::LlmRouter;
+use adus_plugins::registry::PluginRegistry;
 use adus_queue::Queue;
 use adus_server::{AppState, router};
 use async_trait::async_trait;
@@ -85,6 +86,7 @@ pub fn app_state(
         http,
         queue,
         doctor: Default::default(),
+        plugins: PluginRegistry::disabled(),
     }
 }
 
@@ -103,6 +105,15 @@ pub async fn app_with_git(pool: PgPool, public_url: &str, git: Arc<FakeGitFactor
 
 pub async fn app(pool: PgPool) -> Router {
     app_with_url(pool, "http://localhost:8000").await
+}
+
+/// Router whose plugin registry is `plugins` (the others never install anything).
+pub async fn app_with_plugins(pool: PgPool, plugins: PluginRegistry) -> Router {
+    let queue = test_queue(SHARED_QUEUE_PREFIX).await;
+    let git = Arc::new(FakeGitFactory::default());
+    let mut state = app_state(pool, "http://localhost:8000", git, queue);
+    state.plugins = plugins;
+    router(state)
 }
 
 /// Router dengan antrian milik test (prefix unik), untuk test webhook.

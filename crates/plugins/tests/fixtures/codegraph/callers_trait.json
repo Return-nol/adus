@@ -1,0 +1,124 @@
+{
+  "symbol": "Cache::fetch",
+  "targets": [
+    {
+      "name": "fetch",
+      "kind": "method",
+      "filePath": "src/cache.rs",
+      "startLine": 21,
+      "id": "method:41ffd9c4c41183897109ca4aba3da0a5",
+      "qualifiedName": "Cache::fetch",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "fetch",
+        "kind": "method",
+        "filePath": "src/cache.rs",
+        "startLine": 21,
+        "id": "method:41ffd9c4c41183897109ca4aba3da0a5",
+        "qualifiedName": "Cache::fetch",
+        "language": "rust"
+      },
+      "roots": [
+        "method:41ffd9c4c41183897109ca4aba3da0a5"
+      ],
+      "callers": [
+        {
+          "id": "function:cd89ae4506c0c66b8f21bfccb8cd4b70",
+          "name": "lookup",
+          "kind": "function",
+          "filePath": "src/report.rs",
+          "startLine": 5,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            7
+          ],
+          "recursive": false
+        },
+        {
+          "id": "method:58edab98a00f40495f40bd0d98ef655a",
+          "name": "fetch",
+          "kind": "method",
+          "filePath": "src/store.rs",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            4
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:cd89ae4506c0c66b8f21bfccb8cd4b70",
+          "target": "method:41ffd9c4c41183897109ca4aba3da0a5",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "instance-method",
+            "refName": "cache.fetch"
+          },
+          "line": 7,
+          "column": 4,
+          "provenance": null
+        },
+        {
+          "source": "method:58edab98a00f40495f40bd0d98ef655a",
+          "target": "method:41ffd9c4c41183897109ca4aba3da0a5",
+          "kind": "calls",
+          "metadata": {
+            "synthesizedBy": "interface-impl",
+            "via": "fetch",
+            "registeredAt": "src/cache.rs:21"
+          },
+          "line": 4,
+          "provenance": "heuristic"
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "lookup",
+      "kind": "function",
+      "filePath": "src/report.rs",
+      "startLine": 5,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        7
+      ],
+      "recursive": false
+    },
+    {
+      "name": "fetch",
+      "kind": "method",
+      "filePath": "src/store.rs",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        4
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 2,
+  "limit": 20,
+  "truncated": false
+}

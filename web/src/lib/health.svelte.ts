@@ -19,7 +19,7 @@ export async function loadHealth(fresh = false): Promise<Report> {
 }
 
 export const verdictPill: Record<Verdict, { label: string; tone: StatusTone }> = {
-	ok: { label: 'System operational', tone: 'success' },
-	degraded: { label: 'Service degraded', tone: 'warning' },
-	not_running: { label: 'Not running', tone: 'danger' }
+	ok: { label: 'Operational', tone: 'success' },
+	degraded: { label: 'Degraded', tone: 'warning' },
+	not_running: { label: 'Not Running', tone: 'danger' }
 };

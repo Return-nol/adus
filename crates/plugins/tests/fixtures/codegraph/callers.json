@@ -1,0 +1,165 @@
+{
+  "symbol": "normalize_key",
+  "targets": [
+    {
+      "name": "normalize_key",
+      "kind": "function",
+      "filePath": "src/cache.rs",
+      "startLine": 30,
+      "id": "function:c4ad04e2e26a9f4a370ddf24d42fcfd9",
+      "qualifiedName": "normalize_key",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "normalize_key",
+        "kind": "function",
+        "filePath": "src/cache.rs",
+        "startLine": 30,
+        "id": "function:c4ad04e2e26a9f4a370ddf24d42fcfd9",
+        "qualifiedName": "normalize_key",
+        "language": "rust"
+      },
+      "roots": [
+        "function:c4ad04e2e26a9f4a370ddf24d42fcfd9"
+      ],
+      "callers": [
+        {
+          "id": "function:cd89ae4506c0c66b8f21bfccb8cd4b70",
+          "name": "lookup",
+          "kind": "function",
+          "filePath": "src/report.rs",
+          "startLine": 5,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            6
+          ],
+          "recursive": false
+        },
+        {
+          "id": "method:12c79993e73a59a374a27cc7a2a5c523",
+          "name": "insert",
+          "kind": "method",
+          "filePath": "src/cache.rs",
+          "startLine": 15,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            16
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:src/report.rs",
+          "name": "report.rs",
+          "kind": "file",
+          "filePath": "src/report.rs",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:cd89ae4506c0c66b8f21bfccb8cd4b70",
+          "target": "function:c4ad04e2e26a9f4a370ddf24d42fcfd9",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "normalize_key"
+          },
+          "line": 6,
+          "column": 14,
+          "provenance": null
+        },
+        {
+          "source": "method:12c79993e73a59a374a27cc7a2a5c523",
+          "target": "function:c4ad04e2e26a9f4a370ddf24d42fcfd9",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "normalize_key"
+          },
+          "line": 16,
+          "column": 27,
+          "provenance": null
+        },
+        {
+          "source": "file:src/report.rs",
+          "target": "function:c4ad04e2e26a9f4a370ddf24d42fcfd9",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::cache::normalize_key"
+          },
+          "line": 1,
+          "column": 19,
+          "provenance": null
+        }
+      ],
+      "total": 3,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "lookup",
+      "kind": "function",
+      "filePath": "src/report.rs",
+      "startLine": 5,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        6
+      ],
+      "recursive": false
+    },
+    {
+      "name": "insert",
+      "kind": "method",
+      "filePath": "src/cache.rs",
+      "startLine": 15,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        16
+      ],
+      "recursive": false
+    },
+    {
+      "name": "report.rs",
+      "kind": "file",
+      "filePath": "src/report.rs",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 3,
+  "limit": 20,
+  "truncated": false
+}

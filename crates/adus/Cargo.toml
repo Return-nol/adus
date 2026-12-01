@@ -16,6 +16,7 @@ adus-core.workspace = true
 adus-db.workspace = true
 adus-git.workspace = true
 adus-llm.workspace = true
+adus-plugins.workspace = true
 adus-queue.workspace = true
 adus-review.workspace = true
 adus-server.workspace = true
@@ -29,6 +30,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 redis.workspace = true

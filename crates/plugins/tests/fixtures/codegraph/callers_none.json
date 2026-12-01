@@ -1,0 +1,42 @@
+{
+  "symbol": "render_report",
+  "targets": [
+    {
+      "name": "render_report",
+      "kind": "function",
+      "filePath": "src/report.rs",
+      "startLine": 11,
+      "id": "function:bbefa633ab05929fd593014eb7dd0891",
+      "qualifiedName": "render_report",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "render_report",
+        "kind": "function",
+        "filePath": "src/report.rs",
+        "startLine": 11,
+        "id": "function:bbefa633ab05929fd593014eb7dd0891",
+        "qualifiedName": "render_report",
+        "language": "rust"
+      },
+      "roots": [
+        "function:bbefa633ab05929fd593014eb7dd0891"
+      ],
+      "callers": [],
+      "edges": [],
+      "total": 0,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [],
+  "total": 0,
+  "limit": 20,
+  "truncated": false
+}

@@ -15,7 +15,9 @@ use tracing::Instrument;
 
 use crate::agent::{AgentConfig, AgentError, AgentTools, LlmContext, SubmitSpec, run_react_loop};
 use crate::parse::{first_json_value, parse_bool_field, parse_u32_field};
-use crate::prompt::{diff_block, severity_name, truncate_with_marker, wrap};
+use crate::prompt::{
+    REPO_TOOLS_SLOT, diff_block, repo_tools_sentence, severity_name, truncate_with_marker, wrap,
+};
 use crate::redact::{log_rationale, redact_secrets};
 use crate::rules_judge::RawShardViolation;
 use crate::tools::Toolbox;
@@ -168,9 +170,11 @@ async fn collect_evidence(
     candidate: &RawShardViolation,
     deadline: Instant,
 ) -> Result<(EvidenceSubmission, Vec<ReadExcerpt>), EvidenceVerdict> {
-    let llm = ctx
-        .llm
-        .for_agent(COLLECTOR_SYSTEM, Some(RULE_EVIDENCE_EFFORT));
+    let system = COLLECTOR_SYSTEM.replace(
+        REPO_TOOLS_SLOT,
+        repo_tools_sentence(ctx.toolbox.has_code_index()),
+    );
+    let llm = ctx.llm.for_agent(&system, Some(RULE_EVIDENCE_EFFORT));
     let config =
         AgentConfig::rule_collector(RULE_EVIDENCE_MAX_STEPS, deadline, ctx.llm.token_budget);
     let submit = SubmitEvidence(submit_evidence_tool_def());
@@ -495,8 +499,7 @@ const COLLECTOR_SYSTEM: &str = "You gather evidence for one team-rule violation 
 check reported on a pull request. <rule> is the team's rule, <candidate> says where the change \
 is said to break it and how, and <diff> is that file's change.
 
-You can read the repository at the pull request's head commit with read_file, grep, list_dir \
-and find_files. Open the flagged line with read_file first, then read whatever else decides the \
+{repo_tools} Open the flagged line with read_file first, then read whatever else decides the \
 claim: the surrounding function, a helper or definition it relies on, or a place that shows the \
 rule is already met. Make every call answer a specific question; your steps are few.
 

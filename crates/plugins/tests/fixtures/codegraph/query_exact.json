@@ -1,0 +1,24 @@
+[
+  {
+    "node": {
+      "id": "struct:728182a6b875296feed1d191d62bf613",
+      "kind": "struct",
+      "name": "Cache",
+      "qualifiedName": "Cache",
+      "filePath": "src/cache.rs",
+      "language": "rust",
+      "startLine": 4,
+      "endLine": 6,
+      "startColumn": 0,
+      "endColumn": 1,
+      "docstring": "An in-memory key/value cache.",
+      "visibility": "public",
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1796053938910
+    },
+    "score": 99.49957361131034
+  }
+]

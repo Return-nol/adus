@@ -14,6 +14,7 @@ use adus_db::reviews::{self, NewReview, ReviewStatus};
 use adus_db::{connections, repositories};
 use adus_git::HttpGitProviderFactory;
 use adus_llm::router::LlmRouter;
+use adus_plugins::registry::PluginRegistry;
 use adus_queue::{Delivery, Queue};
 use adus_review::engine::{
     Engine, EngineError, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT,
@@ -253,6 +254,7 @@ async fn fifth_failure_goes_to_dead_letter_and_marks_review_failed(pool: PgPool)
         review_timeout: REVIEW_TIMEOUT,
         specialists_review_timeout: SPECIALISTS_REVIEW_TIMEOUT,
         validate_timeout: VALIDATE_TIMEOUT,
+        plugins: PluginRegistry::disabled(),
     };
     let delivery = deliver(&queue, &review_job(repo.id, 7), 5).await;
 

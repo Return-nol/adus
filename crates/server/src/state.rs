@@ -3,6 +3,7 @@ use std::sync::Arc;
 use adus_core::{config::Config, crypto::Cipher};
 use adus_git::GitProviderFactory;
 use adus_llm::router::ChatService;
+use adus_plugins::registry::PluginRegistry;
 use adus_queue::Queue;
 use sqlx::PgPool;
 
@@ -23,4 +24,6 @@ pub struct AppState {
     pub chat: Arc<dyn ChatService>,
     /// Last doctor report, refreshed in the background by `adus serve`.
     pub doctor: DoctorCache,
+    /// Optional plugins (codegraph): install status of this process.
+    pub plugins: PluginRegistry,
 }

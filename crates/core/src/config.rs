@@ -1,6 +1,7 @@
 use crate::crypto::Cipher;
 use crate::error::ConfigError;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use url::Url;
 
@@ -12,6 +13,12 @@ pub struct Config {
     pub public_url: String,
     pub bind_addr: String,
     pub workers: usize,
+    /// Folder data yang dipakai plugin unduhan (`ADUS_DATA_DIR`); default: folder sementara.
+    pub data_dir: PathBuf,
+    /// `true` bila `ADUS_DATA_DIR` diset, yaitu unduhan plugin bertahan setelah restart.
+    pub data_dir_persistent: bool,
+    /// Binary codegraph buatan sendiri (`ADUS_CODEGRAPH_BIN`) untuk instalasi offline.
+    pub codegraph_bin: Option<PathBuf>,
 }
 
 impl Config {
@@ -28,6 +35,7 @@ impl Config {
                 reason: format!("`{raw}` is not a number"),
             })?,
         };
+        let data_dir = non_empty(vars, "ADUS_DATA_DIR");
         Ok(Config {
             database_url: required(vars, "DATABASE_URL")?,
             redis_url: required(vars, "REDIS_URL")?,
@@ -40,6 +48,11 @@ impl Config {
                 .cloned()
                 .unwrap_or_else(|| "0.0.0.0:8000".to_string()),
             workers,
+            data_dir_persistent: data_dir.is_some(),
+            data_dir: data_dir
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("adus-data")),
+            codegraph_bin: non_empty(vars, "ADUS_CODEGRAPH_BIN").map(PathBuf::from),
         })
     }
 }
@@ -115,6 +128,13 @@ pub fn check(map: &HashMap<String, String>) -> Vec<ConfigIssue> {
             ),
         }
     }
+    if value("ADUS_DATA_DIR").is_none() {
+        issue(
+            Level::Warn,
+            "ADUS_DATA_DIR",
+            "is not set; downloaded plugins are kept in a temporary directory and lost on restart",
+        );
+    }
     issues
 }
 
@@ -132,6 +152,11 @@ pub fn format_issues(issues: &[ConfigIssue]) -> String {
         out.push_str("config OK\n");
     }
     out
+}
+
+/// Nilai yang sudah di-trim; kosong dianggap tidak diset.
+fn non_empty<'a>(vars: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    vars.get(name).map(|v| v.trim()).filter(|v| !v.is_empty())
 }
 
 fn required(vars: &HashMap<String, String>, name: &'static str) -> Result<String, ConfigError> {
@@ -173,6 +198,7 @@ mod tests {
             ("REDIS_URL", "redis://x"),
             ("ADUS_SECRET_KEY", GOOD_KEY),
             ("ADUS_PUBLIC_URL", "https://adus.example.com"),
+            ("ADUS_DATA_DIR", "/var/lib/adus"),
         ]);
         m.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         m
@@ -193,7 +219,8 @@ mod tests {
         ] {
             assert!(has(&issues, Level::Error, var), "{var}");
         }
-        assert_eq!(issues.len(), 4);
+        // 4 error + peringatan ADUS_DATA_DIR yang tidak diset.
+        assert_eq!(issues.len(), 5);
         assert!(check(&good(&[])).is_empty());
     }
 
@@ -261,6 +288,39 @@ mod tests {
         m.insert("ADUS_WORKERS".into(), "abc".into());
         let err = Config::from_map(&m).unwrap_err();
         assert!(err.to_string().contains("ADUS_WORKERS"));
+    }
+
+    #[test]
+    fn data_dir_and_codegraph_bin_come_from_env() {
+        let c = Config::from_map(&full_map_without(&[])).unwrap();
+        assert!(c.data_dir.ends_with("adus-data"));
+        assert!(!c.data_dir_persistent);
+        assert_eq!(c.codegraph_bin, None);
+
+        let mut m = full_map_without(&[]);
+        m.insert("ADUS_DATA_DIR".into(), "/var/lib/adus".into());
+        m.insert("ADUS_CODEGRAPH_BIN".into(), " /opt/codegraph ".into());
+        let c = Config::from_map(&m).unwrap();
+        assert_eq!(c.data_dir, std::path::PathBuf::from("/var/lib/adus"));
+        assert!(c.data_dir_persistent);
+        assert_eq!(c.codegraph_bin, Some("/opt/codegraph".into()));
+
+        m.insert("ADUS_CODEGRAPH_BIN".into(), "  ".into());
+        assert_eq!(Config::from_map(&m).unwrap().codegraph_bin, None);
+    }
+
+    #[test]
+    fn check_warns_when_data_dir_is_unset() {
+        let mut m = good(&[]);
+        m.remove("ADUS_DATA_DIR");
+        let issues = check(&m);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].level, Level::Warn);
+        assert_eq!(issues[0].var, "ADUS_DATA_DIR");
+        assert_eq!(
+            issues[0].message,
+            "is not set; downloaded plugins are kept in a temporary directory and lost on restart"
+        );
     }
 
     #[test]
