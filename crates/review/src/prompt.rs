@@ -267,7 +267,7 @@ fn finder_fields(with_tools: bool) -> String {
   - Then the cause: at most 2-3 sentences naming the symbols, files and line numbers through which it fails.
   - Last, in its own paragraph: "**Fix:** " and exactly one recommendation, with no "or" alternatives.
   - Use active voice, positive statements and concrete words ("returns null", not "an issue may occur"). State each fact once.
-  - No filler or hype words (crucial, robust, seamless, leverage, ensure, "it's important to note"), no hedging, no emoji, and no bold except the "**Fix:**" label.
+  - No filler or hype words (crucial, robust, seamless, leverage, ensure, "it's important to note"), no hedging (vague "may", "might", "possibly"), no emoji, and no bold except the "**Fix:**" label. A premise you could not confirm is not hedging: state it once, plainly.
   - Aim for under 100 words; go longer only when the code path needs it.
 - "precedent" (optional): the `[index]` of the exception or fix pattern in <memories> that this finding matches."#
     )
@@ -983,6 +983,8 @@ mod tests {
                 let p = build_finder_system_prompt(kind, with_tools, false);
                 assert!(p.contains("**Fix:**"), "{kind:?} {with_tools}");
                 assert!(p.contains("under 100 words"), "{kind:?} {with_tools}");
+                // "No hedging" must not override "say which premise is unproven".
+                assert!(p.contains("is not hedging"), "{kind:?} {with_tools}");
             }
         }
     }
