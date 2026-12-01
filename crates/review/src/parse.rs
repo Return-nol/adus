@@ -284,7 +284,7 @@ pub(crate) fn submit_findings_tool_def(is_generalist: bool) -> ToolDef {
                             },
                             "body": {
                                 "type": "string",
-                                "description": "The concrete trigger, the impact, and the code path (symbols and file paths) through which it fails, then the fix. Posted as written."
+                                "description": "What breaks and when (first sentence), then the cause path (symbols, files, line numbers), then \"**Fix:**\" with one recommendation. Under 100 words when possible. Posted as written."
                             },
                             "precedent": {
                                 "type": "integer",
