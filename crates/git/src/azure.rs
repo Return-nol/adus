@@ -3,8 +3,10 @@
 //! `RepoRef` untuk Azure: `owner` = organization, `project` = GUID project, `name` = nama repo,
 //! `external_id` = GUID repo. Semua URL API memakai GUID (Azure menerima id sebagai ganti nama).
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -12,10 +14,12 @@ use serde_json::{Value, json};
 use adus_core::types::is_adus_comment;
 
 use crate::diff::unified_patch;
+use crate::text::{MAX_FILES, MAX_LINKED, MAX_STORIES, file_text, percent_decode};
 use crate::{
     CloneSpec, FileDiff, FileStatus, GitError, GitProvider, InlineComment, PatOwner, PostedComment,
-    PrThread, PrThreadComment, PullRequest, RemoteRepo, RepoRef, ThreadRef, ThreadStatus,
-    basic_auth_header, decode, git_url, normalize_path,
+    PrThread, PrThreadComment, PullRequest, RemoteRepo, RepoRef, RequirementDoc, RequirementKind,
+    RequirementSet, RequirementStory, ThreadRef, ThreadStatus, basic_auth_header, decode,
+    extract_urls, git_url, html_to_text, normalize_path,
 };
 
 const API_VERSION: &str = "7.1";
@@ -259,6 +263,214 @@ impl AzureProvider {
             repo,
             &format!("/pullRequests/{pr_number}/threads/{id}{rest}"),
         )
+    }
+
+    /// One `wit/workitems` batch with relations. `fields` cannot be combined with `$expand`, so
+    /// every field comes back.
+    async fn work_items(&self, ids: &[i64]) -> Result<Vec<AzWorkItem>, GitError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let req = self
+            .get(&self.org_url("/wit/workitems"))
+            .query(&[("ids", ids.join(",").as_str()), ("$expand", "relations")]);
+        let items: AzWorkItems = decode(self.send(req).await?).await?;
+        Ok(items.value)
+    }
+
+    /// `"{title}\n\n{description}\n\nAcceptance criteria:\n{AC}"`, empty parts left out.
+    fn work_item_doc(&self, item: &AzWorkItem) -> RequirementDoc {
+        let title = item.field("System.Title").to_string();
+        let mut text = title.clone();
+        for (label, field) in [
+            ("", "System.Description"),
+            (
+                "Acceptance criteria:\n",
+                "Microsoft.VSTS.Common.AcceptanceCriteria",
+            ),
+        ] {
+            let body = html_to_text(item.field(field));
+            if !body.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(label);
+                text.push_str(&body);
+            }
+        }
+        let id = item.id.to_string();
+        let project = item.field("System.TeamProject");
+        RequirementDoc {
+            kind: RequirementKind::WorkItem,
+            title,
+            url: git_url(
+                &self.base_url,
+                &[&self.organization, project, "_workitems", "edit", &id],
+            ),
+            text,
+        }
+    }
+
+    /// A `_git/{repo}?path=` link inside this organization (`{base}/{org}/…` or
+    /// `{org}.visualstudio.com/…`), with its version chosen by the PRD version rule. Anything
+    /// else is `None` and never requested.
+    fn prd_target(
+        &self,
+        link: &str,
+        repo: &RepoRef,
+        pr: &PullRequest,
+        changed_paths: &[String],
+    ) -> Option<PrdFile> {
+        let url = Url::parse(link).ok()?;
+        let base = Url::parse(&self.base_url).ok()?;
+        let host = url.host_str()?;
+        let segments: Vec<&str> = url.path_segments()?.collect();
+        let rest = if host == base.host_str()?
+            && url.port_or_known_default() == base.port_or_known_default()
+            && segments.first()?.eq_ignore_ascii_case(&self.organization)
+        {
+            &segments[1..]
+        } else if host.eq_ignore_ascii_case(&format!("{}.visualstudio.com", self.organization)) {
+            &segments[..]
+        } else {
+            return None;
+        };
+        let [project, "_git", name, ..] = rest else {
+            return None;
+        };
+        let query = |key: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.into_owned())
+        };
+        let path = normalize_path(&query("path")?);
+        let name = percent_decode(name)?;
+        let version = query("version")
+            .and_then(|v| {
+                let kind = match v.get(..2)? {
+                    "GB" => "branch",
+                    "GC" => "commit",
+                    "GT" => "tag",
+                    _ => return None,
+                };
+                Some((kind, v.get(2..)?.to_string())).filter(|(_, v)| !v.is_empty())
+            })
+            .or_else(|| {
+                let changed = name.eq_ignore_ascii_case(&repo.name)
+                    && changed_paths.iter().any(|c| normalize_path(c) == path);
+                changed.then(|| ("commit", pr.head_sha.clone()))
+            });
+        Some(PrdFile {
+            project: percent_decode(project)?,
+            repo: name,
+            path,
+            version,
+        })
+    }
+
+    /// Fetches one PRD file through the Items API with the PAT. Any failure is `None`.
+    async fn prd_file(&self, file: &PrdFile, link: &str) -> Option<RequirementDoc> {
+        let url = git_url(
+            &self.base_url,
+            &[
+                &self.organization,
+                &file.project,
+                "_apis",
+                "git",
+                "repositories",
+                &file.repo,
+                "items",
+            ],
+        )?;
+        let slash_path = format!("/{}", file.path);
+        let mut req = self
+            .get(&url)
+            .query(&[("path", slash_path.as_str()), ("$format", "octetStream")]);
+        if let Some((kind, version)) = &file.version {
+            req = req.query(&[
+                ("versionDescriptor.version", version.as_str()),
+                ("versionDescriptor.versionType", kind),
+            ]);
+        }
+        let body = match self.send(req).await {
+            Ok(resp) => resp
+                .bytes()
+                .await
+                .map_err(|e| GitError::Http(e.without_url().to_string())),
+            Err(e) => Err(e),
+        };
+        let bytes = match body {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::debug!(%error, path = %file.path, "azure requirement file skipped");
+                return None;
+            }
+        };
+        let Some(text) = file_text(bytes.to_vec()) else {
+            tracing::debug!(path = %file.path, "azure requirement file is not UTF-8");
+            return None;
+        };
+        Some(RequirementDoc {
+            kind: RequirementKind::File,
+            title: file.path.clone(),
+            url: Some(link.to_string()),
+            text,
+        })
+    }
+}
+
+/// One PRD file: decoded project and repo names, path without leading `/`, and the
+/// `versionDescriptor` (type, version) or `None` for the default branch.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PrdFile {
+    project: String,
+    repo: String,
+    path: String,
+    version: Option<(&'static str, String)>,
+}
+
+const STORY_TYPES: [&str; 3] = ["User Story", "Product Backlog Item", "Requirement"];
+
+type AzWorkItemRefs = AzList<AzResourceRef>;
+type AzWorkItems = AzList<AzWorkItem>;
+
+/// `ResourceRef`: the id is a string.
+#[derive(Deserialize)]
+struct AzResourceRef {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct AzWorkItem {
+    id: i64,
+    #[serde(default)]
+    fields: HashMap<String, Value>,
+    relations: Option<Vec<AzRelation>>,
+}
+
+#[derive(Deserialize)]
+struct AzRelation {
+    #[serde(default)]
+    rel: String,
+    #[serde(default)]
+    url: String,
+}
+
+impl AzWorkItem {
+    fn field(&self, name: &str) -> &str {
+        self.fields.get(name).and_then(Value::as_str).unwrap_or("")
+    }
+
+    fn is_story(&self) -> bool {
+        STORY_TYPES.contains(&self.field("System.WorkItemType"))
+    }
+
+    /// Parent id: last path segment of the `Hierarchy-Reverse` relation URL.
+    fn parent(&self) -> Option<i64> {
+        self.relations
+            .iter()
+            .flatten()
+            .find(|r| r.rel == "System.LinkTypes.Hierarchy-Reverse")
+            .and_then(|r| r.url.rsplit('/').next()?.parse().ok())
     }
 }
 
@@ -842,6 +1054,89 @@ impl GitProvider for AzureProvider {
         self.post_thread(repo, pr_number, &thread_body(body, None, THREAD_CLOSED))
             .await?;
         Ok(())
+    }
+
+    /// Linked work items (first 10); stories among them plus the `Hierarchy-Reverse` parent of
+    /// every other item (one level, at most 3 stories in link order); PRD files linked from
+    /// each story's description (at most 3, each fetched once). Only the first call can fail
+    /// the method: later failures skip that item or file.
+    async fn pr_requirements(
+        &self,
+        repo: &RepoRef,
+        pr: &PullRequest,
+        changed_paths: &[String],
+    ) -> Result<RequirementSet, GitError> {
+        let refs: AzWorkItemRefs = self
+            .get_json(&self.repo_url(repo, &format!("/pullRequests/{}/workitems", pr.number))?)
+            .await?;
+        let ids: Vec<i64> = refs
+            .value
+            .iter()
+            .filter_map(|r| r.id.parse().ok())
+            .take(MAX_LINKED)
+            .collect();
+        let mut items = self.work_items(&ids).await.unwrap_or_else(|error| {
+            tracing::debug!(%error, "azure linked work items skipped");
+            Vec::new()
+        });
+        items.sort_by_key(|i| ids.iter().position(|id| *id == i.id));
+
+        let mut set = RequirementSet::default();
+        let mut story_ids: Vec<i64> = Vec::new();
+        for item in &items {
+            let story = if item.is_story() {
+                Some(item.id)
+            } else {
+                set.linked.push(self.work_item_doc(item));
+                item.parent().filter(|p| !ids.contains(p))
+            };
+            if let Some(id) = story.filter(|id| !story_ids.contains(id)) {
+                story_ids.push(id);
+            }
+        }
+        story_ids.truncate(MAX_STORIES);
+        let parents: Vec<i64> = story_ids
+            .iter()
+            .copied()
+            .filter(|id| !ids.contains(id))
+            .collect();
+        match self.work_items(&parents).await {
+            Ok(found) => items.extend(found),
+            Err(error) => tracing::debug!(%error, "azure parent work items skipped"),
+        }
+
+        let mut fetched: HashMap<PrdFile, Option<RequirementDoc>> = HashMap::new();
+        for id in story_ids {
+            let Some(story) = items.iter().find(|i| i.id == id) else {
+                continue;
+            };
+            let mut targets: Vec<PrdFile> = Vec::new();
+            for link in extract_urls(story.field("System.Description")) {
+                let Some(target) = self.prd_target(&link, repo, pr, changed_paths) else {
+                    continue;
+                };
+                if targets.contains(&target) {
+                    continue;
+                }
+                if targets.len() == MAX_FILES {
+                    break;
+                }
+                if !fetched.contains_key(&target) {
+                    let doc = self.prd_file(&target, &link).await;
+                    fetched.insert(target.clone(), doc);
+                }
+                targets.push(target);
+            }
+            set.stories.push(RequirementStory {
+                key: format!("azure:{id}"),
+                doc: self.work_item_doc(story),
+                files: targets
+                    .iter()
+                    .filter_map(|t| fetched.get(t).cloned().flatten())
+                    .collect(),
+            });
+        }
+        Ok(set)
     }
 
     /// Fetches the head commit by SHA; servers that refuse a bare SHA get the source branch.

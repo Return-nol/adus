@@ -143,6 +143,46 @@ pub fn extract_urls(text: &str) -> Vec<String> {
     urls
 }
 
+/// Requirement caps shared by every provider.
+pub(crate) const MAX_LINKED: usize = 10;
+pub(crate) const MAX_STORIES: usize = 3;
+pub(crate) const MAX_FILES: usize = 3;
+const MAX_FILE_CHARS: usize = 200_000;
+
+/// A fetched requirement file as text: `None` when it is not UTF-8, cut at `MAX_FILE_CHARS`.
+pub(crate) fn file_text(bytes: Vec<u8>) -> Option<String> {
+    let mut text = String::from_utf8(bytes).ok()?;
+    if let Some((cut, _)) = text.char_indices().nth(MAX_FILE_CHARS) {
+        text.truncate(cut);
+        text.push_str("\n[truncated]");
+    }
+    Some(text)
+}
+
+/// `%XX` decoding of a URL path segment; `None` when the result is not UTF-8.
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = s
+            .get(i + 1..i + 3)
+            .filter(|h| bytes[i] == b'%' && h.bytes().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +195,23 @@ mod tests {
             ),
             "Rule A\n- x & y\n- z\na\nb"
         );
+    }
+
+    #[test]
+    fn file_text_cuts_long_files_and_rejects_binary() {
+        let long = "é".repeat(MAX_FILE_CHARS + 1);
+        let cut = file_text(long.into_bytes()).unwrap_or_default();
+        assert_eq!(cut.chars().count(), MAX_FILE_CHARS + "\n[truncated]".len());
+        assert!(cut.ends_with("é\n[truncated]"));
+        assert_eq!(file_text(b"short".to_vec()).as_deref(), Some("short"));
+        assert_eq!(file_text(vec![0xff, 0xfe]), None);
+    }
+
+    #[test]
+    fn percent_decode_handles_utf8_and_stray_percent() {
+        assert_eq!(percent_decode("Caf%C3%A9%20v2").as_deref(), Some("Café v2"));
+        assert_eq!(percent_decode("100%+1%").as_deref(), Some("100%+1%"));
+        assert_eq!(percent_decode("%FF"), None);
     }
 
     #[test]

@@ -1182,3 +1182,278 @@ async fn get_thread_maps_status() {
         .unwrap_err();
     assert_eq!(err, GitError::NotFound);
 }
+
+// --- pr_requirements ---
+
+const PROJECT_NAME: &str = "Proj";
+
+/// Mocks `pullRequests/7/workitems` returning `ids`.
+async fn mock_pr_work_items(server: &MockServer, ids: &[&str]) {
+    let value: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "id": id, "url": "x" }))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path(format!("{REPO_BASE}/pullRequests/7/workitems")))
+        .and(query_param("api-version", "7.1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "count": value.len(), "value": value })),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+/// Mocks one `wit/workitems?ids=…&$expand=relations` batch, expected exactly once.
+async fn mock_work_items(server: &MockServer, ids: &str, items: Vec<Value>) {
+    Mock::given(method("GET"))
+        .and(path("/acme/_apis/wit/workitems"))
+        .and(query_param("ids", ids))
+        .and(query_param("$expand", "relations"))
+        .and(query_param("api-version", "7.1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "count": items.len(), "value": items })),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+fn work_item(id: i64, kind: &str, description: &str, ac: &str, parents: &[i64]) -> Value {
+    let relations: Vec<Value> = parents
+        .iter()
+        .map(|p| {
+            json!({
+                "rel": "System.LinkTypes.Hierarchy-Reverse",
+                "url": format!("https://dev.azure.com/acme/_apis/wit/workItems/{p}"),
+                "attributes": { "isLocked": false, "name": "Parent" },
+            })
+        })
+        .collect();
+    json!({
+        "id": id,
+        "rev": 1,
+        "fields": {
+            "System.WorkItemType": kind,
+            "System.Title": format!("{kind} {id}"),
+            "System.TeamProject": PROJECT_NAME,
+            "System.Description": description,
+            "Microsoft.VSTS.Common.AcceptanceCriteria": ac,
+        },
+        "relations": relations,
+        "url": format!("https://dev.azure.com/acme/_apis/wit/workItems/{id}"),
+    })
+}
+
+#[tokio::test]
+async fn azure_pr_requirements_follows_task_to_story_and_prd() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let link = format!("{uri}/acme/Proj/_git/docs?path=/prd/checkout.md&version=GBmain");
+    mock_pr_work_items(&server, &["11"]).await;
+    mock_work_items(
+        &server,
+        "11",
+        vec![work_item(11, "Task", "<div>do it</div>", "", &[22])],
+    )
+    .await;
+    let description = format!(
+        r#"<div>Checkout. See <a href="{}">PRD</a></div>"#,
+        link.replace('&', "&amp;")
+    );
+    mock_work_items(
+        &server,
+        "22",
+        vec![work_item(
+            22,
+            "User Story",
+            &description,
+            "<ul><li>Refund only within 7 days</li></ul>",
+            &[],
+        )],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/acme/Proj/_apis/git/repositories/docs/items"))
+        .and(query_param("path", "/prd/checkout.md"))
+        .and(query_param("versionDescriptor.version", "main"))
+        .and(query_param("versionDescriptor.versionType", "branch"))
+        .and(query_param("$format", "octetStream"))
+        .and(query_param("api-version", "7.1"))
+        .respond_with(text("# Checkout PRD"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&repo(), &pr(), &[])
+        .await
+        .unwrap();
+    assert_eq!(set.linked.len(), 1);
+    assert_eq!(set.linked[0].title, "Task 11");
+    assert_eq!(set.linked[0].text, "Task 11\n\ndo it");
+    assert_eq!(set.stories.len(), 1);
+    let story = &set.stories[0];
+    assert_eq!(story.key, "azure:22");
+    assert_eq!(
+        story.doc.url.as_deref(),
+        Some(format!("{uri}/acme/Proj/_workitems/edit/22").as_str())
+    );
+    assert!(
+        story
+            .doc
+            .text
+            .starts_with("User Story 22\n\nCheckout. See PRD")
+    );
+    assert!(
+        story
+            .doc
+            .text
+            .contains("Acceptance criteria:\n- Refund only within 7 days")
+    );
+    assert_eq!(story.files.len(), 1);
+    assert_eq!(story.files[0].text, "# Checkout PRD");
+    assert_eq!(story.files[0].title, "prd/checkout.md");
+    assert_eq!(story.files[0].url.as_deref(), Some(link.as_str()));
+}
+
+#[tokio::test]
+async fn azure_requirement_links_decode_and_stay_in_org() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let description = format!(
+        r#"<a href="{uri}/acme/My%20Project/_git/docs?path=/PRD%20v2.md">v2</a>
+        <a href="{uri}/other/P/_git/r?path=/x.md">other org</a>
+        <a href="https://evil.test/acme/P/_git/r?path=/x.md">other host</a>
+        <a href="https://acme.visualstudio.com/P/_git/r?path=/gone.md">old host</a>"#
+    );
+    mock_pr_work_items(&server, &["22"]).await;
+    mock_work_items(
+        &server,
+        "22",
+        vec![work_item(22, "User Story", &description, "", &[])],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/acme/My%20Project/_apis/git/repositories/docs/items"))
+        .and(query_param("path", "/PRD v2.md"))
+        .and(query_param_is_missing("versionDescriptor.version"))
+        .respond_with(text("v2 rules"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // `{org}.visualstudio.com` links are fetched through the configured base URL; a 404 skips the file.
+    Mock::given(method("GET"))
+        .and(path("/acme/P/_apis/git/repositories/r/items"))
+        .and(query_param("path", "/gone.md"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(query_param("path", "/x.md"))
+        .respond_with(text("nope"))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&repo(), &pr(), &[])
+        .await
+        .unwrap();
+    assert!(set.linked.is_empty());
+    let files = &set.stories[0].files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].title, "PRD v2.md");
+    assert_eq!(files[0].text, "v2 rules");
+}
+
+#[tokio::test]
+async fn azure_shared_parent_and_duplicate_file_fetched_once() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    mock_pr_work_items(&server, &["11", "12"]).await;
+    mock_work_items(
+        &server,
+        "11,12",
+        vec![
+            work_item(11, "Task", "", "", &[22]),
+            work_item(12, "Task", "", "", &[22]),
+        ],
+    )
+    .await;
+    // The same PRD twice: once as a link, once bare with an encoded path.
+    let description = format!(
+        r#"<a href="{uri}/acme/Proj/_git/docs?path=/prd.md">PRD</a> and {uri}/acme/Proj/_git/docs?path=%2Fprd.md"#
+    );
+    mock_work_items(
+        &server,
+        "22",
+        vec![work_item(22, "User Story", &description, "", &[22])],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/acme/Proj/_apis/git/repositories/docs/items"))
+        .and(query_param("path", "/prd.md"))
+        .respond_with(text("prd"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&repo(), &pr(), &[])
+        .await
+        .unwrap();
+    assert_eq!(set.linked.len(), 2);
+    assert_eq!(set.stories.len(), 1);
+    assert_eq!(set.stories[0].files.len(), 1);
+}
+
+#[tokio::test]
+async fn azure_prd_changed_in_pr_reads_head() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let description = format!(r#"<a href="{uri}/acme/Proj/_git/alpha?path=/docs/prd.md">PRD</a>"#);
+    mock_pr_work_items(&server, &["22"]).await;
+    mock_work_items(
+        &server,
+        "22",
+        vec![work_item(22, "Product Backlog Item", &description, "", &[])],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/acme/Proj/_apis/git/repositories/alpha/items"))
+        .and(query_param("path", "/docs/prd.md"))
+        .and(query_param("versionDescriptor.version", "headsha"))
+        .and(query_param("versionDescriptor.versionType", "commit"))
+        .respond_with(text("head prd"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&repo(), &pr(), &["docs/prd.md".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(set.stories[0].files[0].text, "head prd");
+}
+
+#[tokio::test]
+async fn azure_pr_requirements_without_work_items_is_empty() {
+    let server = MockServer::start().await;
+    mock_pr_work_items(&server, &[]).await;
+    Mock::given(method("GET"))
+        .and(path("/acme/_apis/wit/workitems"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&repo(), &pr(), &[])
+        .await
+        .unwrap();
+    assert_eq!(set, adus_git::RequirementSet::default());
+}
