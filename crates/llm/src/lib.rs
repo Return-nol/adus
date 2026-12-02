@@ -11,8 +11,8 @@ use anthropic::AnthropicClient;
 use gemini::GeminiClient;
 use openai::OpenAiClient;
 pub use types::{
-    AssistantPart, ChatRequest, ChatResponse, LlmClient, LlmError, Message, ReasoningEffort,
-    StopReason, ToolCall, ToolDef, ToolResult, UserPart,
+    AssistantPart, CACHE_BREAK, ChatRequest, ChatResponse, LlmClient, LlmError, Message,
+    ReasoningEffort, StopReason, ToolCall, ToolDef, ToolResult, UserPart, user_parts,
 };
 
 /// Base URL bawaan tiap provider. `OpenaiCompatible` tidak punya (wajib diisi admin).

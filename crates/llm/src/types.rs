@@ -80,7 +80,7 @@ impl ChatRequest {
             model: model.into(),
             system: system.into(),
             messages: vec![Message::User {
-                parts: vec![UserPart::Text(user.into())],
+                parts: user_parts(user.into()),
             }],
             tools: Vec::new(),
             max_tokens,
@@ -127,6 +127,52 @@ pub enum Message {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UserPart {
     Text(String),
+    /// A prompt prefix shared across requests: Anthropic gets a cache breakpoint on it, the other
+    /// providers see it joined to the next part with no separator.
+    CachedText(String),
+}
+
+impl UserPart {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(t) | Self::CachedText(t) => t,
+        }
+    }
+}
+
+/// Marks the end of a cacheable prompt prefix in a user message; see [`user_parts`].
+pub const CACHE_BREAK: char = '\u{1e}';
+
+/// User message parts for `text`: split at the first [`CACHE_BREAK`] into
+/// `[CachedText(prefix), Text(rest)]`, with every marker removed. Without a marker, or when either
+/// side is empty (an empty block cannot be cached), one `Text` part.
+pub fn user_parts(text: String) -> Vec<UserPart> {
+    let Some((prefix, rest)) = text.split_once(CACHE_BREAK) else {
+        return vec![UserPart::Text(text)];
+    };
+    let rest = rest.replace(CACHE_BREAK, "");
+    if prefix.is_empty() || rest.is_empty() {
+        return vec![UserPart::Text(format!("{prefix}{rest}"))];
+    }
+    vec![
+        UserPart::CachedText(prefix.to_owned()),
+        UserPart::Text(rest),
+    ]
+}
+
+/// User parts as plain text for providers without explicit cache breakpoints: each `CachedText`
+/// is joined to the part after it, so the model sees exactly the original text.
+pub(crate) fn plain_user_texts(parts: &[UserPart]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(parts.len());
+    let mut join_next = false;
+    for part in parts {
+        match out.last_mut() {
+            Some(last) if join_next => last.push_str(part.text()),
+            _ => out.push(part.text().to_owned()),
+        }
+        join_next = matches!(part, UserPart::CachedText(_));
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -576,5 +622,26 @@ mod tests {
         for (resp, expected) in cases {
             assert_eq!(resp.reasoning().as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn user_parts_splits_once_and_drops_marker() {
+        assert_eq!(
+            user_parts(format!("A{CACHE_BREAK}B{CACHE_BREAK}C")),
+            vec![
+                UserPart::CachedText("A".into()),
+                UserPart::Text("BC".into())
+            ]
+        );
+        assert_eq!(user_parts("AB".into()), vec![UserPart::Text("AB".into())]);
+        // An empty side cannot be cached (the API rejects empty text blocks): one plain part.
+        assert_eq!(
+            user_parts(format!("{CACHE_BREAK}AB")),
+            vec![UserPart::Text("AB".into())]
+        );
+        assert_eq!(
+            user_parts(format!("AB{CACHE_BREAK}")),
+            vec![UserPart::Text("AB".into())]
+        );
     }
 }

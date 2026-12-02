@@ -208,15 +208,27 @@ pub(crate) fn call(id: &str, name: &str, arguments: Value) -> ToolCall {
     }
 }
 
+/// The first part of a user message: the whole text unless it carries a `CACHE_BREAK`.
 pub(crate) fn msg_text(msg: &Message) -> Option<&str> {
     match msg {
-        Message::User { parts } => parts.first().map(|UserPart::Text(t)| t.as_str()),
+        Message::User { parts } => parts.first().map(UserPart::text),
         _ => None,
     }
 }
 
-pub(crate) fn user_text(req: &ChatRequest) -> &str {
-    req.messages.first().and_then(msg_text).unwrap_or("")
+/// Every part of a user message joined, i.e. the text the model sees.
+pub(crate) fn full_msg_text(msg: &Message) -> Option<String> {
+    match msg {
+        Message::User { parts } => Some(parts.iter().map(UserPart::text).collect()),
+        _ => None,
+    }
+}
+
+pub(crate) fn user_text(req: &ChatRequest) -> String {
+    req.messages
+        .first()
+        .and_then(full_msg_text)
+        .unwrap_or_default()
 }
 
 pub(crate) fn tool_names(req: &ChatRequest) -> Vec<&str> {

@@ -429,9 +429,7 @@ impl FakeChat {
         let requests = self.requests();
         let (req, _) = requests.first().expect("one LLM call");
         match &req.messages[0] {
-            Message::User { parts } => match &parts[0] {
-                UserPart::Text(text) => text.clone(),
-            },
+            Message::User { parts } => parts.iter().map(UserPart::text).collect(),
             other => panic!("unexpected message {other:?}"),
         }
     }

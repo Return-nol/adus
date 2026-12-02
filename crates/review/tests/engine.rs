@@ -349,7 +349,9 @@ mod support {
                 .messages
                 .iter()
                 .find_map(|m| match m {
-                    Message::User { parts } => parts.first().map(|UserPart::Text(t)| t.clone()),
+                    Message::User { parts } => {
+                        Some(parts.iter().map(UserPart::text).collect::<String>())
+                    }
                     _ => None,
                 })
                 .unwrap_or_default();

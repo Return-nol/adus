@@ -14,7 +14,7 @@ use adus_db::memories::Memory;
 use adus_db::rules::{Rule, rule_matches_path};
 use adus_git::{FileDiff, PullRequest};
 use adus_llm::router::ChatError;
-use adus_llm::{ReasoningEffort, ToolDef};
+use adus_llm::{CACHE_BREAK, ReasoningEffort, ToolDef};
 use futures::{StreamExt, stream};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -927,7 +927,8 @@ fn build_user_prompt(
         .map_or_else(|| "(diff not available)".to_string(), diff_block);
 
     // PR-wide and per-file sections first and the candidate last, so candidates on the same review
-    // and file share a cacheable prompt prefix.
+    // and file share a cacheable prompt prefix. `CACHE_BREAK` ends the PR-wide part, which every
+    // candidate shares (security ones without `<requirements>`), so Anthropic caches it once.
     let mut sections = vec![
         wrap("pr_title", &evidence.pr.title),
         wrap(
@@ -938,6 +939,9 @@ fn build_user_prompt(
     ];
     if let (Some(req), _) = candidate_requirements(candidate, evidence) {
         sections.push(wrap("requirements", &req.brief));
+    }
+    if let Some(last) = sections.last_mut() {
+        last.push(CACHE_BREAK);
     }
     sections.push(wrap("rules", &or_none(format_rules(&rules))));
     sections.push(wrap(
@@ -978,8 +982,8 @@ mod tests {
     use crate::budget::TokenBudget;
     use crate::redact::RATIONALE_LOG_CHARS;
     use crate::test_support::{
-        Reply, RoutedChat, answer, call, is_for, memory, msg_text, rule, text_turn, tool_names,
-        tools_turn, user_text,
+        Reply, RoutedChat, answer, call, full_msg_text, is_for, memory, rule, text_turn,
+        tool_names, tools_turn, user_text,
     };
     use crate::workspace::RepoWorkspace;
 
@@ -1273,8 +1277,7 @@ mod tests {
     fn conversation(req: &ChatRequest) -> String {
         req.messages
             .iter()
-            .filter(|msg| matches!(msg, Message::User { .. }))
-            .filter_map(msg_text)
+            .filter_map(full_msg_text)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -1924,6 +1927,12 @@ mod tests {
                 .starts_with("\n\n<requirements>\n- \"Guests may skip login."),
             "{bug_prompt}"
         );
+        // The cacheable shared prefix ends right after `<requirements>` (once, before `<rules>`).
+        assert!(
+            bug_prompt.contains(&format!("</requirements>{CACHE_BREAK}\n\n<rules>")),
+            "{bug_prompt}"
+        );
+        assert_eq!(bug_prompt.matches(CACHE_BREAK).count(), 1);
         let (bug_req, bug_tools) = candidate_requirements(&bug("allowed"), &evidence);
         assert!(bug_req.is_some());
         assert!(std::ptr::eq(bug_tools.unwrap(), &searching));
@@ -1934,6 +1943,7 @@ mod tests {
         for candidate in [security, tagged] {
             let prompt = build_user_prompt(&candidate, &evidence, None, true);
             assert!(!prompt.contains("<requirements>"), "{prompt}");
+            assert!(prompt.contains(&format!("</pr_manifest>{CACHE_BREAK}\n\n<rules>")));
             let (req, tools) = candidate_requirements(&candidate, &evidence);
             assert!(req.is_none());
             assert!(std::ptr::eq(tools.unwrap(), &plain), "no search tool");

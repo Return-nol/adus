@@ -163,7 +163,8 @@ impl AnthropicClient {
                 body["thinking"] = json!({"type": "enabled", "budget_tokens": e.output_reserve()});
             }
         }
-        // Up to three cache breakpoints (system, last tool, last user turn); the API allows four.
+        // At most four cache breakpoints, the API's limit: system, last tool, and in the messages
+        // the first cached prefix and the last user block.
         let fallback = server_fallback(&req.model);
         if fallback {
             // A request the safety classifiers decline is re-run on Anthropic's recommended
@@ -311,16 +312,25 @@ fn ephemeral() -> Value {
 /// Conversation as Anthropic messages. Tool results travel in a `user` message, and adjacent
 /// messages with the same role are merged, because the API rejects two `user` turns in a row.
 /// In a merged turn the `tool_result` blocks come first (the API requires it), then the text.
-/// With two or more messages, the last block of the last `user` turn gets a cache breakpoint.
+/// With two or more messages, the last block of the last `user` turn gets a cache breakpoint, and
+/// so does the first `CachedText` block: with system and tools that is the API's limit of four.
 fn wire_messages(messages: &[Message]) -> Vec<Value> {
     let mut out: Vec<(&str, Vec<Value>)> = Vec::new();
+    let mut prefix_marked = false;
     for message in messages {
         let (role, blocks) = match message {
             Message::User { parts } => (
                 "user",
                 parts
                     .iter()
-                    .map(|UserPart::Text(t)| json!({"type": "text", "text": t}))
+                    .map(|part| {
+                        let mut block = json!({"type": "text", "text": part.text()});
+                        if matches!(part, UserPart::CachedText(_)) && !prefix_marked {
+                            block["cache_control"] = ephemeral();
+                            prefix_marked = true;
+                        }
+                        block
+                    })
                     .collect(),
             ),
             Message::Assistant { parts } => ("assistant", assistant_blocks(parts)),
@@ -457,5 +467,40 @@ mod tests {
                 "{model} should not opt into fallbacks"
             );
         }
+    }
+
+    #[test]
+    fn anthropic_cached_text_gets_breakpoint() {
+        use super::wire_messages;
+        use crate::{AssistantPart, CACHE_BREAK, ChatRequest, Message, user_parts};
+        use serde_json::json;
+
+        let req = ChatRequest::text("m", "s", format!("A{CACHE_BREAK}B"), 10);
+        let wire = wire_messages(&req.messages);
+        assert_eq!(
+            wire[0]["content"],
+            json!([
+                {"type": "text", "text": "A", "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "B"},
+            ])
+        );
+
+        // With more turns the last-block breakpoint stays, and only the first cached prefix gets
+        // one, so with system and tools the request never exceeds the API's four breakpoints.
+        let mut messages = req.messages.clone();
+        messages.push(Message::Assistant {
+            parts: vec![AssistantPart::Text("ok".into())],
+        });
+        messages.push(Message::User {
+            parts: user_parts(format!("C{CACHE_BREAK}D")),
+        });
+        let wire = wire_messages(&messages);
+        let marked: Vec<&str> = wire
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .filter(|b| b.get("cache_control").is_some())
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        assert_eq!(marked, ["A", "D"]);
     }
 }
