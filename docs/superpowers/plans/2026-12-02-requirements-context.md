@@ -51,6 +51,24 @@
   - Dev DB: `docker compose -f docker-compose.dev.yml -p adus-dev up -d` (never touch the default compose project).
 - **Commits:** Conventional Commits ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, on `feat/requirements-context`. Never push.
 
+## Execution: model per task
+
+Execution is subagent-driven (SDD). The user's rule: tasks rated medium difficulty or higher use **Opus at effort high**, and tasks below that use **Sonnet at effort medium**. Task reviewers use the same model as their task's implementer. The final whole-branch review runs on Opus at effort high.
+
+| Task | Difficulty | Implementer | Reviewer |
+|---|---|---|---|
+| 1. Requirement types, `html_to_text`, trait method | low–medium | Sonnet, medium | Sonnet, medium |
+| 2. Azure `pr_requirements` | high | Opus, high | Opus, high |
+| 3. GitHub `pr_requirements` | medium–high | Opus, high | Opus, high |
+| 4. Migration 0012, brief cache, setting (DB + API) | low | Sonnet, medium | Sonnet, medium |
+| 5. Requirements stage | high | Opus, high | Opus, high |
+| 6. Engine and Verifier wiring | highest | Opus, high | Opus, high |
+| 7. Anthropic cache breakpoint | medium | Opus, high | Opus, high |
+| 8. Dashboard toggle | low | Sonnet, medium | Sonnet, medium |
+| 9. Docs sync | low–medium | Sonnet, medium | Sonnet, medium |
+
+Fix-loop rounds 4–5 escalate to a model at least one tier above the task's implementer. A Sonnet task escalates to Opus at effort high.
+
 ## Review Focus
 
 1. **Missing PAT scope.** A 401 or 403 from the work-items or issues endpoints must leave the connection's status unchanged and the review posted. Pinned in Task 6 (`requirements_unauthorized_keeps_connection_and_review`).
