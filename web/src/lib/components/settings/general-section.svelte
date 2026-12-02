@@ -3,6 +3,7 @@
 	import * as Section from '#lib/components/section/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { reviewModeLabels, type SettingsForm } from './form.js';
 
 	let { form = $bindable(), providers }: { form: SettingsForm; providers: Provider[] } = $props();
