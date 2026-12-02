@@ -56,6 +56,7 @@ struct SettingsJson {
     max_validate_threads: i32,
     max_learned_per_pr: i32,
     curator_effort: String,
+    requirements_context: bool,
 }
 
 impl From<Settings> for SettingsJson {
@@ -74,6 +75,7 @@ impl From<Settings> for SettingsJson {
             max_validate_threads: s.max_validate_threads,
             max_learned_per_pr: s.max_learned_per_pr,
             curator_effort: s.curator_effort,
+            requirements_context: s.requirements_context,
         }
     }
 }
@@ -102,6 +104,8 @@ struct SettingsBody {
     max_learned_per_pr: Option<i32>,
     /// Tidak ada = biarkan.
     curator_effort: Option<String>,
+    /// Tidak ada = biarkan.
+    requirements_context: Option<bool>,
 }
 
 impl From<IgnoreError> for ApiError {
@@ -252,6 +256,9 @@ async fn replace(
             .max_learned_per_pr
             .unwrap_or(current.max_learned_per_pr),
         curator_effort: body.curator_effort.unwrap_or(current.curator_effort),
+        requirements_context: body
+            .requirements_context
+            .unwrap_or(current.requirements_context),
     };
     Ok(Json(settings::update(&state.db, &new).await?.into()))
 }
