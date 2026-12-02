@@ -730,7 +730,8 @@ fn chat_failure(err: ChatError) -> Outcome {
 /// Reads a verdict from `submit_verdict` arguments or a JSON object in reply text, loosely:
 /// `keep` (required) and `precedent_matches` (optional) may be a boolean or the string
 /// `"true"` / `"false"`. `rationale` makes the model state its evidence; a non-blank one is kept
-/// (redacted, cut) for the log only. A non-blank `requirement_quote` is kept trimmed, as given.
+/// (redacted, cut) for the log only. A non-blank `requirement_quote` is kept trimmed, as given; a
+/// non-string one becomes `""`, which no requirement contains.
 fn loose_verdict(value: &Value) -> Option<Verdict> {
     let keep = parse_bool_field(value.get("keep")?)?;
     let rationale = value
@@ -740,12 +741,14 @@ fn loose_verdict(value: &Value) -> Option<Verdict> {
         .filter(|text| !text.is_empty())
         .map(log_rationale);
     let precedent_matches = value.get("precedent_matches").and_then(parse_bool_field);
-    let requirement_quote = value
-        .get("requirement_quote")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|quote| !quote.is_empty())
-        .map(str::to_owned);
+    let requirement_quote = match value.get("requirement_quote") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(quote)) => Some(quote.trim())
+            .filter(|quote| !quote.is_empty())
+            .map(str::to_owned),
+        // Present but not a string: unfound, so a drop keeps the finding.
+        Some(_) => Some(String::new()),
+    };
     Some(Verdict {
         keep,
         rationale,
@@ -755,7 +758,9 @@ fn loose_verdict(value: &Value) -> Option<Verdict> {
 }
 
 /// The verdict in reply text: the first JSON object [`loose_verdict`] reads, else a bare
-/// `"keep": true|false` (the value may be quoted), e.g. in a truncated or malformed object.
+/// `"keep": true|false` (the value may be quoted), e.g. in a truncated or malformed object. Such a
+/// fallback that mentions `"requirement_quote"` gets the quote `""` (unfound: a drop is kept),
+/// since the quote it held cannot be checked.
 fn verdict_in_text(text: &str) -> Option<Verdict> {
     first_json_value(text, |value| loose_verdict(&value)).or_else(|| {
         text.match_indices("\"keep\"").find_map(|(at, key)| {
@@ -772,7 +777,7 @@ fn verdict_in_text(text: &str) -> Option<Verdict> {
                 keep,
                 rationale: None,
                 precedent_matches: None,
-                requirement_quote: None,
+                requirement_quote: text.contains("\"requirement_quote\"").then(String::new),
             })
         })
     })
@@ -1972,7 +1977,26 @@ mod tests {
             Outcome::from_verdict(drop("Guests may skip login."), None),
             Outcome::Kept { .. }
         ));
-        // Found in the brief, or (whitespace-normalized) in the full text.
+        // A quote cut off by a truncated reply, or one that is not a string, is unfound.
+        for reply in [
+            r#"{"keep": false, "rationale": "x", "requirement_quote": "Refunds are"#,
+            r#"{"keep": false, "requirement_quote": 5}"#,
+        ] {
+            let verdict = verdict_in_text(reply).unwrap();
+            assert!(
+                matches!(
+                    Outcome::from_verdict(verdict, Some(&req)),
+                    Outcome::Kept { .. }
+                ),
+                "{reply}"
+            );
+        }
+        let bare = verdict_in_text(r#"{"keep": false, "rationale": "cut"#).unwrap();
+        assert!(matches!(
+            Outcome::from_verdict(bare, Some(&req)),
+            Outcome::Refuted { .. }
+        ));
+        // Found (whitespace-normalized) in the full text.
         for quote in ["Guests may skip login.", "Retries are capped at three."] {
             assert!(matches!(
                 Outcome::from_verdict(drop(quote), Some(&req)),

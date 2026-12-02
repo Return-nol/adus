@@ -204,13 +204,11 @@ pub(crate) fn search(full: &[RequirementDoc], query: &str) -> String {
     }
 }
 
-/// Whether `quote`, normalized, appears in the brief or in any fetched requirement text.
+/// Whether `quote`, normalized and stripped of surrounding quotation marks, appears in any fetched
+/// requirement text. The brief is not searched: its source labels are model-written.
 pub(crate) fn quote_found(req: &Requirements, quote: &str) -> bool {
-    let quote = flat(quote);
-    !quote.is_empty()
-        && iter::once(req.brief.as_str())
-            .chain(req.full.iter().map(|doc| doc.text.as_str()))
-            .any(|text| flat(text).contains(&quote))
+    let quote = flat(quote.trim_matches(|c: char| c.is_whitespace() || "\"“”'".contains(c)));
+    !quote.is_empty() && req.full.iter().any(|doc| flat(&doc.text).contains(&quote))
 }
 
 /// Decodes leftover entities, unifies line endings, collapses whitespace runs within each line
@@ -512,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn quote_found_checks_brief_and_full() {
+    fn quote_found_checks_full_text_only() {
         let req = Requirements {
             brief: "- \"Refunds within 7 days.\" (Story › Rules)".into(),
             full: vec![
@@ -526,6 +524,11 @@ mod tests {
         };
         assert!(quote_found(&req, "Refunds within 7 days."));
         assert!(quote_found(&req, "Gift cards are never  refunded."));
+        // Quote marks copied from the brief are trimmed.
+        assert!(quote_found(&req, " “Gift cards are never refunded.” "));
+        assert!(quote_found(&req, "\"Refunds within 7 days.\""));
+        // The brief's model-written source label is in no fetched text.
+        assert!(!quote_found(&req, "(Story › Rules)"));
         assert!(!quote_found(&req, "Gift cards are always refunded."));
         assert!(!quote_found(&req, "   "));
     }
