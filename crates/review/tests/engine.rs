@@ -11,7 +11,10 @@ use adus_db::repositories::RepoPatch;
 use adus_db::review_threads::{self, ThreadOutcome};
 use adus_db::reviews::{self, Review, ReviewStatus};
 use adus_db::rules::{self, KnowledgeScope, NewRule};
-use adus_git::{ConnectionKind, FileStatus, GitError, PrThread, PrThreadComment};
+use adus_git::{
+    ConnectionKind, FileStatus, GitError, PrThread, PrThreadComment, RequirementDoc,
+    RequirementKind, RequirementSet, RequirementStory,
+};
 use adus_llm::ReasoningEffort;
 use adus_llm::router::ChatError;
 use adus_plugins::backend::{Canned, CodeIndexBackend};
@@ -72,6 +75,8 @@ mod support {
         RuleEvidenceCollector,
         /// The evidence judge of one rule violation.
         RuleEvidenceJudge,
+        /// The extractive brief of one requirements story group.
+        RequirementsBrief,
     }
 
     fn stage_of(system: &str, user: &str) -> Stage {
@@ -95,6 +100,8 @@ mod support {
             Stage::RuleEvidenceCollector
         } else if system.starts_with("You judge one team-rule violation from collected evidence") {
             Stage::RuleEvidenceJudge
+        } else if system.starts_with("You prepare requirement excerpts for a code reviewer") {
+            Stage::RequirementsBrief
         } else {
             panic!("unexpected chat system prompt: {system}");
         }
@@ -321,6 +328,7 @@ mod support {
                         | Stage::RuleEvidenceCollector
                         | Stage::RuleEvidenceJudge => Reply::text("no answer"),
                         Stage::RuleShard => Reply::text(r#"{"violations": []}"#),
+                        Stage::RequirementsBrief => Reply::text(r#"{"quotes": []}"#),
                         Stage::Finder | Stage::Synthesis => Reply::text("[]"),
                     };
                     (reply, None)
@@ -3352,4 +3360,125 @@ async fn disabled_codegraph_leaves_the_tools_and_prompts_unchanged(pool: PgPool)
                 .contains("read_file, grep, list_dir and find_files.")
         );
     }
+}
+
+const STORY_RULE: &str = "Guests may skip the login step on the checkout page.";
+
+/// One story (with its accepted behaviour) linked to the PR.
+fn one_story() -> RequirementSet {
+    RequirementSet {
+        linked: Vec::new(),
+        stories: vec![RequirementStory {
+            key: "AB#12".into(),
+            doc: RequirementDoc {
+                kind: RequirementKind::WorkItem,
+                title: "Story 12: Guest checkout".into(),
+                url: None,
+                text: format!("Guest checkout.\n\nAcceptance criteria: {STORY_RULE}"),
+            },
+            files: Vec::new(),
+        }],
+    }
+}
+
+/// Verifier prompts of the run, as the model saw them.
+fn verifier_users(s: &Setup) -> Vec<String> {
+    s.chat
+        .verifier_calls()
+        .into_iter()
+        .map(|c| c.user)
+        .collect()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn requirements_reach_verifier_and_brief_is_cached(pool: PgPool) {
+    let s = setup_one(&pool).await;
+    s.git.state().requirements = Ok(one_story());
+    let brief =
+        json!({"quotes": [{"text": STORY_RULE, "source": "Story 12 › Acceptance criteria"}]});
+    s.chat
+        .push_stage(Stage::RequirementsBrief, Reply::text(&brief.to_string()));
+    s.chat.finder(Reply::finding("a.rs", 2, "Login skipped"));
+    run(&s, Trigger::Opened).await.unwrap();
+
+    // A second push with the same requirements reuses the cached brief.
+    s.git.state().pr = pr("h2");
+    s.chat.finder(Reply::finding("a.rs", 2, "Login skipped"));
+    run(&s, Trigger::Opened).await.unwrap();
+
+    assert_eq!(s.git.state().reviews.len(), 2);
+    assert_eq!(s.git.state().requirements_calls, 2);
+    assert_eq!(s.chat.calls_of(Stage::RequirementsBrief).len(), 1);
+    let users = verifier_users(&s);
+    assert_eq!(users.len(), 2);
+    for user in &users {
+        let section = user.find("<requirements>").expect("requirements section");
+        assert!(user[section..].contains(STORY_RULE), "{user}");
+        assert!(
+            user.find("</pr_manifest>").unwrap() < section,
+            "after the manifest"
+        );
+    }
+    // The Finder never sees the requirements.
+    for call in s.chat.finder_calls() {
+        assert!(!call.user.contains("<requirements>"));
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn requirements_unauthorized_keeps_connection_and_review(pool: PgPool) {
+    let s = setup_one(&pool).await;
+    s.git.state().requirements = Err(GitError::Unauthorized);
+    s.chat.finder(Reply::finding("a.rs", 2, "Bug"));
+
+    let id = run(&s, Trigger::Opened).await.unwrap();
+
+    assert_eq!(
+        conn_status(&pool, s.connection_id).await,
+        ConnectionStatus::Ok
+    );
+    let row = review(&pool, id).await;
+    assert_eq!(row.status, ReviewStatus::Done);
+    assert_eq!(row.comments_posted, 1);
+    let users = verifier_users(&s);
+    assert_eq!(users.len(), 1);
+    assert!(!users[0].contains("<requirements>"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn requirements_past_finder_deadline_are_skipped(pool: PgPool) {
+    let mut s = setup_one(&pool).await;
+    // Finder deadline at 55 % = 1.65 s; the requirements would answer after 30 s.
+    s.engine.review_timeout = Duration::from_secs(3);
+    {
+        let mut git = s.git.state();
+        git.requirements = Ok(one_story());
+        git.requirements_delay = Duration::from_secs(30);
+    }
+    s.chat.finder(Reply::finding("a.rs", 2, "Bug"));
+    let started = Instant::now();
+
+    let id = run(&s, Trigger::Opened).await.unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let row = review(&pool, id).await;
+    assert_eq!(row.status, ReviewStatus::Done);
+    assert_eq!(row.comments_posted, 1);
+    let users = verifier_users(&s);
+    assert_eq!(users.len(), 1);
+    assert!(!users[0].contains("<requirements>"));
+    assert!(s.chat.calls_of(Stage::RequirementsBrief).is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn requirements_setting_off_makes_no_fetch(pool: PgPool) {
+    let s = setup_one(&pool).await;
+    update_settings(&pool, |s| s.requirements_context = false).await;
+    s.git.state().requirements = Ok(one_story());
+    s.chat.finder(Reply::finding("a.rs", 2, "Bug"));
+
+    run(&s, Trigger::Opened).await.unwrap();
+
+    assert_eq!(s.git.state().requirements_calls, 0);
+    assert!(!verifier_users(&s)[0].contains("<requirements>"));
 }

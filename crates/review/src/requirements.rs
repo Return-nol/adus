@@ -57,6 +57,7 @@ Answer only with JSON, with no prose and no code fence:
 Keep all quotes together under 8,000 characters, the most specific rules first. When nothing \
 qualifies, answer {\"quotes\":[]}.";
 
+#[derive(Debug)]
 pub(crate) struct Requirements {
     pub brief: String,
     pub full: Vec<RequirementDoc>,

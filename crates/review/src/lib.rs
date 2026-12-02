@@ -13,8 +13,6 @@ mod parse;
 mod prompt;
 mod redact;
 mod repo_instructions;
-// The engine and Verifier start using this stage in the next change (requirements context, Task 6).
-#[allow(dead_code)]
 mod requirements;
 mod rules_evidence;
 mod rules_judge;

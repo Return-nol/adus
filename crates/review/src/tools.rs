@@ -30,6 +30,7 @@ use crate::code_index::{
 };
 use crate::prompt::truncate_with_marker;
 use crate::redact::redact_secrets;
+use crate::requirements::{self, Requirements};
 use crate::workspace::{PathError, RepoPath, RepoWorkspace, is_secret_path};
 
 /// Files larger than this are never read.
@@ -451,6 +452,25 @@ static READ_ONLY_DEFS_WITH_INDEX: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
     defs
 });
 
+const SEARCH_REQUIREMENTS: &str = "search_requirements";
+
+static SEARCH_REQUIREMENTS_DEF: LazyLock<ToolDef> = LazyLock::new(|| {
+    tool_def(
+        SEARCH_REQUIREMENTS,
+        "Search the full text of the linked work items, stories and PRD files; returns the \
+         best-matching sections.",
+        json!({
+            "query": prop("string", "Words to look for, e.g. the feature, rule or behaviour the finding is about.")
+        }),
+        &["query"],
+    )
+});
+
+#[derive(Deserialize)]
+struct SearchRequirementsArgs {
+    query: String,
+}
+
 /// The read-only tools bound to one workspace and cache.
 #[derive(Debug)]
 pub(crate) struct Toolbox {
@@ -461,6 +481,9 @@ pub(crate) struct Toolbox {
     workspace: Arc<RepoWorkspace>,
     cache: Arc<ToolCache>,
     limits: SearchLimits,
+    /// Set on the Verifier's toolbox when the PR has requirements; then `search_requirements`
+    /// exists.
+    requirements: Option<Arc<Requirements>>,
 }
 
 impl Toolbox {
@@ -470,6 +493,18 @@ impl Toolbox {
             cache: Arc::new(ToolCache::default()),
             limits: SearchLimits::default(),
             code_index: None,
+            requirements: None,
+        }
+    }
+
+    /// The same tools on the same workspace and cache, plus `search_requirements` over `req`.
+    pub(crate) fn with_requirements(&self, req: Arc<Requirements>) -> Toolbox {
+        Toolbox {
+            code_index: self.code_index.clone(),
+            workspace: Arc::clone(&self.workspace),
+            cache: Arc::clone(&self.cache),
+            limits: self.limits,
+            requirements: Some(req),
         }
     }
 
@@ -489,18 +524,26 @@ impl Toolbox {
     }
 
     /// Definitions of `read_file`, `grep`, `list_dir` and `find_files`, in that order, then
-    /// `find_symbol` and `find_callers` when the review has a code index.
-    pub(crate) fn read_only_tool_defs(&self) -> &[ToolDef] {
-        if self.has_code_index() {
-            &READ_ONLY_DEFS_WITH_INDEX
+    /// `find_symbol` and `find_callers` when the review has a code index, then
+    /// `search_requirements` when this toolbox has requirements.
+    pub(crate) fn read_only_tool_defs(&self) -> Vec<ToolDef> {
+        let mut defs = if self.has_code_index() {
+            READ_ONLY_DEFS_WITH_INDEX.clone()
         } else {
-            &READ_ONLY_DEFS
+            READ_ONLY_DEFS.clone()
+        };
+        if self.requirements.is_some() {
+            defs.push(SEARCH_REQUIREMENTS_DEF.clone());
         }
+        defs
     }
 
     /// Runs one read-only tool call off the async runtime. Never panics; failures come back as
     /// `is_error` outputs.
     pub(crate) async fn execute_read_only(&self, name: &str, args: &Value) -> ToolOutput {
+        if let (Some(req), SEARCH_REQUIREMENTS) = (&self.requirements, name) {
+            return self.search_requirements(Arc::clone(req), args).await;
+        }
         if let (Some(index), Some(parsed)) = (&self.code_index, IndexCall::parse(name, args)) {
             return match parsed {
                 Ok(call) => self.execute_index_call(index, call).await,
@@ -521,6 +564,28 @@ impl Toolbox {
             Ok(Err(err)) => ToolOutput::error(&err),
             Err(join) => {
                 tracing::error!(tool = name, error = %join, "read-only tool task failed");
+                ToolOutput {
+                    content: "Error: the tool failed unexpectedly; try a narrower request".into(),
+                    is_error: true,
+                }
+            }
+        }
+    }
+
+    /// Answers a `search_requirements` call from the PR's requirements (no LLM call), off the
+    /// async runtime; the answer is redacted like every other tool output.
+    async fn search_requirements(&self, req: Arc<Requirements>, args: &Value) -> ToolOutput {
+        let args: SearchRequirementsArgs =
+            match usable_args(args).and_then(|args| parse_args(SEARCH_REQUIREMENTS, args)) {
+                Ok(args) => args,
+                Err(err) => return ToolOutput::error(&err),
+            };
+        let task =
+            tokio::task::spawn_blocking(move || requirements::search(&req.full, &args.query));
+        match task.await {
+            Ok(text) => ToolOutput::ok(self.cache.redact(text)),
+            Err(join) => {
+                tracing::error!(error = %join, "search_requirements task failed");
                 ToolOutput {
                     content: "Error: the tool failed unexpectedly; try a narrower request".into(),
                     is_error: true,
@@ -2118,10 +2183,10 @@ mod tests {
     #[test]
     fn tool_defs_are_named_and_portable() {
         let tb = toolbox(&[]);
-        let names: Vec<&str> = tb
+        let names: Vec<String> = tb
             .read_only_tool_defs()
-            .iter()
-            .map(|d| d.name.as_str())
+            .into_iter()
+            .map(|d| d.name)
             .collect();
         assert_eq!(names, ["read_file", "grep", "list_dir", "find_files"]);
         for def in tb.read_only_tool_defs() {
@@ -2227,10 +2292,10 @@ mod tests {
 
         let with_index = indexed(&[], Canned::default(), NO_WAIT).await;
         assert!(with_index.has_code_index());
-        let names: Vec<&str> = with_index
+        let names: Vec<String> = with_index
             .read_only_tool_defs()
-            .iter()
-            .map(|d| d.name.as_str())
+            .into_iter()
+            .map(|d| d.name)
             .collect();
         assert_eq!(
             names,
@@ -2247,6 +2312,49 @@ mod tests {
             assert_portable_schema(&def.parameters);
             assert_eq!(def.parameters["required"], json!(["name"]), "{}", def.name);
         }
+    }
+
+    #[tokio::test]
+    async fn search_requirements_only_on_the_requirements_toolbox() {
+        let plain = toolbox(&[]);
+        let req = Requirements {
+            brief: String::new(),
+            full: vec![adus_git::RequirementDoc {
+                kind: adus_git::RequirementKind::File,
+                title: "PRD".into(),
+                url: None,
+                text: "# Checkout\nGuests may skip login.".into(),
+            }],
+        };
+        let searching = plain.with_requirements(Arc::new(req));
+        err(&plain, "search_requirements", json!({"query": "guests"})).await;
+        assert!(
+            !plain
+                .read_only_tool_defs()
+                .iter()
+                .any(|d| d.name == "search_requirements")
+        );
+
+        let defs = searching.read_only_tool_defs();
+        let search = defs.last().unwrap();
+        assert_eq!(search.name, "search_requirements");
+        assert_eq!(
+            search.description,
+            "Search the full text of the linked work items, stories and PRD files; returns the \
+             best-matching sections."
+        );
+        assert_portable_schema(&search.parameters);
+        assert_eq!(search.parameters["required"], json!(["query"]));
+        let found = ok(
+            &searching,
+            "search_requirements",
+            json!({"query": "guests"}),
+        )
+        .await;
+        assert!(found.contains("Guests may skip login."), "{found}");
+        err(&searching, "search_requirements", json!({})).await;
+        // The repository tools still work on the shared workspace.
+        ok(&searching, "list_dir", json!({})).await;
     }
 
     #[tokio::test]

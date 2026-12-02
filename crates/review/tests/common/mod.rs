@@ -10,7 +10,8 @@ use adus_db::connections::{self, ConnectionStatus};
 use adus_db::{ai, repositories, settings};
 use adus_git::{
     CloneSpec, FileDiff, GitError, GitProvider, GitProviderFactory, InlineComment, PatOwner,
-    PostedComment, PrThread, PullRequest, RemoteRepo, RepoRef, ThreadRef, ThreadStatus,
+    PostedComment, PrThread, PullRequest, RemoteRepo, RepoRef, RequirementSet, ThreadRef,
+    ThreadStatus,
 };
 use adus_llm::router::{ChatError, ChatService, UsageContext};
 use adus_llm::{ChatRequest, ChatResponse, Message, StopReason, UserPart};
@@ -71,6 +72,12 @@ pub struct GitState {
     pub statuses: Vec<(ThreadRef, ThreadStatus)>,
     /// Result of `get_thread` (`None`: `NotFound`).
     pub thread: Option<PrThread>,
+    /// Result of `pr_requirements`.
+    pub requirements: Result<RequirementSet, GitError>,
+    /// `pr_requirements` waits this long before it answers.
+    pub requirements_delay: Duration,
+    /// How many times `pr_requirements` was called.
+    pub requirements_calls: usize,
 }
 
 /// Provider git palsu sekaligus pabriknya. Clone berbagi keadaan yang sama.
@@ -103,6 +110,9 @@ impl FakeGit {
                 posted_threads: Vec::new(),
                 statuses: Vec::new(),
                 thread: None,
+                requirements: Ok(RequirementSet::default()),
+                requirements_delay: Duration::ZERO,
+                requirements_calls: 0,
             })),
         }
     }
@@ -296,6 +306,21 @@ impl GitProvider for FakeGit {
 
     fn clone_spec(&self, _repo: &RepoRef, _pr: &PullRequest) -> Option<CloneSpec> {
         self.state().clone_spec.clone()
+    }
+
+    async fn pr_requirements(
+        &self,
+        _repo: &RepoRef,
+        _pr: &PullRequest,
+        _changed_paths: &[String],
+    ) -> Result<RequirementSet, GitError> {
+        let delay = {
+            let mut state = self.state();
+            state.requirements_calls += 1;
+            state.requirements_delay
+        };
+        tokio::time::sleep(delay).await;
+        self.state().requirements.clone()
     }
 }
 

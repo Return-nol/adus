@@ -441,7 +441,7 @@ pub(crate) async fn run_react_loop<S: SubmitSpec>(
             _ if text_only_step => (None, Vec::new()),
             (AgentTools::NoTools, _) => (None, Vec::new()),
             (AgentTools::Full(toolbox), false) => {
-                let mut defs = toolbox.read_only_tool_defs().to_vec();
+                let mut defs = toolbox.read_only_tool_defs();
                 defs.push(submit_def.clone());
                 (Some(toolbox), defs)
             }
