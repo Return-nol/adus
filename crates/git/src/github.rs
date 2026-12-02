@@ -240,8 +240,9 @@ impl GithubProvider {
     }
 
     /// The requirements query's pull request. Field errors on single nodes (an issue or parent
-    /// the PAT cannot read comes back `null` next to an `errors` entry) are debug-logged and the
-    /// rest is used; with no pull request in `data`, the first error is returned.
+    /// the PAT cannot read comes back `null` next to an `errors` entry) are debug-logged, with one
+    /// warning naming the missing scope on `FORBIDDEN`, and the rest is used; with no pull request
+    /// in `data`, the first error is returned.
     async fn requirements_pull(
         &self,
         query: &str,
@@ -259,6 +260,16 @@ impl GithubProvider {
             (Some(pull), _) => {
                 for err in &resp.errors {
                     tracing::debug!(kind = ?err.kind, message = %err.message, "github requirement node skipped");
+                }
+                if resp
+                    .errors
+                    .iter()
+                    .any(|err| err.kind.as_deref() == Some("FORBIDDEN"))
+                {
+                    tracing::warn!(
+                        "github token cannot read some linked issues; requirements are partial \
+                         (a fine-grained PAT needs Issues: Read, a classic PAT the `repo` scope)"
+                    );
                 }
                 Ok(pull)
             }

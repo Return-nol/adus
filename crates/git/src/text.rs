@@ -106,7 +106,7 @@ pub fn html_to_text(html: &str) -> String {
     result.trim().to_string()
 }
 
-/// `href="…"` values (entity-decoded) and bare `http(s)://` URLs, in order, deduplicated.
+/// `href="…"` values and bare `http(s)://` URLs, entity-decoded, in order, deduplicated.
 pub fn extract_urls(text: &str) -> Vec<String> {
     let mut urls: Vec<String> = Vec::new();
     let mut push = |u: String| {
@@ -131,7 +131,7 @@ pub fn extract_urls(text: &str) -> Vec<String> {
                 .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
                 .unwrap_or(rest.len());
             push(
-                rest[..len]
+                decode_entities(&rest[..len])
                     .trim_end_matches(['.', ',', ')', '>', ';'])
                     .to_string(),
             );
@@ -224,6 +224,12 @@ mod tests {
                 "https://dev.azure.com/o/p/_git/r?path=/a.md",
                 "https://x.test/b.md"
             ]
+        );
+        // Azure's editor stores a pasted link as `<a href="U">U</a>`, both `&amp;`-escaped.
+        let link = "https://dev.azure.com/o/p/_git/r?path=/a.md&amp;version=GBmain";
+        assert_eq!(
+            extract_urls(&format!(r#"<a href="{link}">{link}</a>"#)),
+            ["https://dev.azure.com/o/p/_git/r?path=/a.md&version=GBmain"]
         );
     }
 }

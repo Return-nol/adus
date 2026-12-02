@@ -1385,9 +1385,11 @@ async fn azure_shared_parent_and_duplicate_file_fetched_once() {
         ],
     )
     .await;
-    // The same PRD twice: once as a link, once bare with an encoded path.
+    // The same PRD three times: as Azure's editor stores a pasted link (`<a href="U">U</a>`,
+    // both `&amp;`-escaped), then bare with an encoded path.
+    let link = format!("{uri}/acme/Proj/_git/docs?path=/prd.md&amp;version=GBmain");
     let description = format!(
-        r#"<a href="{uri}/acme/Proj/_git/docs?path=/prd.md">PRD</a> and {uri}/acme/Proj/_git/docs?path=%2Fprd.md"#
+        r#"<a href="{link}">{link}</a> and {uri}/acme/Proj/_git/docs?path=%2Fprd.md&amp;version=GBmain"#
     );
     mock_work_items(
         &server,
@@ -1398,8 +1400,15 @@ async fn azure_shared_parent_and_duplicate_file_fetched_once() {
     Mock::given(method("GET"))
         .and(path("/acme/Proj/_apis/git/repositories/docs/items"))
         .and(query_param("path", "/prd.md"))
+        .and(query_param("versionDescriptor.version", "main"))
         .respond_with(text("prd"))
         .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/acme/Proj/_apis/git/repositories/docs/items"))
+        .respond_with(text("other version"))
+        .expect(0)
         .mount(&server)
         .await;
 
