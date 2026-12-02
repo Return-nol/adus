@@ -123,3 +123,18 @@ Cause unknown: harness or model. Kodus has not been run on Sonnet 5.5 here, so t
 - `crates/review/tests/threads.rs`: missing test for 20-comment prompt cap / `shown_index`
 - `review_threads` fixed via human-status sync have `fix_sha = None`
 - GitHub `fullDatabaseId` may be absent on older GitHub Enterprise Server
+
+## Requirements context (plan 2026-12-02-requirements-context, final review 2026-12-02)
+
+- `quote_found` has no minimum quote length: a one-word real quote can back a requirements-based drop (harden with a minimum length or word count)
+- `text.rs` `extract_urls`: a bare URL directly followed by an entity (`&nbsp;`, `&quot;`) now decodes the entity into the URL, so that PRD 404s and is skipped (decode first, then cut at whitespace/quote)
+- Version rule uses only the reviewed files as `changed_paths`: a PRD the PR changes but that is ignored, over the file limit or too large is read at the old version (pass all PR changed paths)
+- GitHub blob links with `/` in the branch name are split at the first segment (ref ambiguity; 404 then skip)
+- `quote_found` re-normalizes up to ~2 MB of requirement text per quoted drop; `redact_secrets` over the fetched docs runs inline (store normalized texts once, move redaction to `spawn_blocking`)
+- The brief call still runs when the review ends with no candidates (cancelled, never cached; cost only)
+- Azure: empty `path=` requests the repo root; the whole PRD is downloaded before the 200K cut; `git_url` `None` skip is not logged; no test for a 403 or parent-batch auth error; version rule compares repo name only; project-less `/{org}/_git/{repo}` and `DefaultCollection` links unsupported
+- GitHub: `http` blob links accepted (harmless, never requested); `closingIssuesReferences(first: 10)` literal not tied to `MAX_LINKED`; `Accept: application/vnd.github.raw` vs documented `raw+json`; partial-data handling and the `FORBIDDEN` warn not checked against live GitHub (the warn has no automated test)
+- `text.rs`: `HREF=` / `href = "…"` not matched; `<li><div>x</div></li>` renders `-\nx`; `script`/`style` bodies kept; `td`/`th` joined without a separator; few unit cases (numeric entity, multibyte)
+- Verifier: dropped-quote count is a `debug!` log, not a `trace.rs` event; the system prompt never names `search_requirements` (check usage in a live trace); a stray U+001E in untrusted PR text moves the cache split (cache hit rate only); long unwrapped rustdoc on `build_user_prompt`; `review_stages` has 8 parameters
+- Tests/hygiene: `brief_key_changes_with_input_and_version` never changes the version; DB settings round-trip uses the default `requirements_context = true`; `test_support::msg_text` returns only the first part; `gemini::wire_contents` is `pub(crate)` only for an OpenAI test
+- Web: Settings switch help text lacks `aria-describedby`
