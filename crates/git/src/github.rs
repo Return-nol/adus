@@ -1,17 +1,21 @@
 //! Provider GitHub (REST v3) dengan PAT.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use adus_core::types::is_adus_comment;
 
+use crate::text::{MAX_FILES, MAX_STORIES, extract_urls, file_text, percent_decode};
 use crate::{
     CloneSpec, DECODE_DETAIL_CHARS, FileDiff, FileStatus, GitError, GitProvider, InlineComment,
     PatOwner, PostedComment, PrThread, PrThreadComment, PullRequest, RemoteRepo, RepoRef,
-    ThreadRef, ThreadStatus, basic_auth_header, decode, git_url, normalize_path,
+    RequirementDoc, RequirementKind, RequirementSet, RequirementStory, ThreadRef, ThreadStatus,
+    basic_auth_header, decode, git_url, normalize_path,
 };
 
 /// Batas halaman saat mengikuti header `Link` (30 x 100 = 3000 item).
@@ -49,8 +53,12 @@ impl GithubProvider {
     }
 
     fn with_headers(&self, req: RequestBuilder) -> RequestBuilder {
+        self.with_accept(req, "application/vnd.github+json")
+    }
+
+    fn with_accept(&self, req: RequestBuilder, accept: &str) -> RequestBuilder {
         req.bearer_auth(&self.token)
-            .header("Accept", "application/vnd.github+json")
+            .header("Accept", accept)
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "adus")
     }
@@ -116,6 +124,94 @@ impl GithubProvider {
             Some(origin) => format!("{origin}/api/graphql"),
             None => format!("{}/graphql", self.base_url),
         }
+    }
+
+    /// The web host of blob links: GHES `{origin}/api/v3` → the origin's host (and port); any
+    /// other base, `https://api.github.com` and test servers alike, is GitHub.com.
+    pub(crate) fn web_host(&self) -> Option<String> {
+        match self.base_url.strip_suffix("/api/v3") {
+            Some(origin) => authority(&Url::parse(origin).ok()?),
+            None => Some("github.com".into()),
+        }
+    }
+
+    /// A `{web_host}/{repo.owner}/{name}/blob/{ref}/{path}` link, with its ref chosen by the PRD
+    /// version rule. Anything else is `None` and never requested.
+    fn blob_target(
+        &self,
+        link: &str,
+        repo: &RepoRef,
+        pr: &PullRequest,
+        changed_paths: &[String],
+    ) -> Option<BlobFile> {
+        let url = Url::parse(link).ok()?;
+        if !matches!(url.scheme(), "https" | "http")
+            || !authority(&url)?.eq_ignore_ascii_case(&self.web_host()?)
+        {
+            return None;
+        }
+        let segments: Vec<&str> = url.path_segments()?.collect();
+        let [owner, name, "blob", git_ref, path @ ..] = segments.as_slice() else {
+            return None;
+        };
+        if !owner.eq_ignore_ascii_case(&repo.owner) || path.is_empty() {
+            return None;
+        }
+        let path = path
+            .iter()
+            .map(|s| percent_decode(s))
+            .collect::<Option<Vec<_>>>()?
+            .join("/");
+        let name = percent_decode(name)?;
+        let changed = name.eq_ignore_ascii_case(&repo.name)
+            && changed_paths.iter().any(|c| normalize_path(c) == path);
+        Some(BlobFile {
+            git_ref: if changed {
+                pr.head_sha.clone()
+            } else {
+                percent_decode(git_ref)?
+            },
+            repo: name,
+            path,
+        })
+    }
+
+    /// Fetches one PRD file of `owner` through the contents API on `base_url` with the PAT
+    /// (never the link itself). Any failure is `None`.
+    async fn blob_file(&self, owner: &str, file: &BlobFile, link: &str) -> Option<RequirementDoc> {
+        let mut segments = vec!["repos", owner, &file.repo, "contents"];
+        segments.extend(file.path.split('/'));
+        let Some(url) = git_url(&self.base_url, &segments) else {
+            tracing::debug!(path = %file.path, "github requirement file path is invalid");
+            return None;
+        };
+        let req = self
+            .with_accept(self.http.get(&url), "application/vnd.github.raw")
+            .query(&[("ref", file.git_ref.as_str())]);
+        let body = match self.send(req).await {
+            Ok(resp) => resp
+                .bytes()
+                .await
+                .map_err(|e| GitError::Http(e.without_url().to_string())),
+            Err(e) => Err(e),
+        };
+        let bytes = match body {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::debug!(%error, path = %file.path, "github requirement file skipped");
+                return None;
+            }
+        };
+        let Some(text) = file_text(bytes.to_vec()) else {
+            tracing::debug!(path = %file.path, "github requirement file is not UTF-8");
+            return None;
+        };
+        Some(RequirementDoc {
+            kind: RequirementKind::File,
+            title: file.path.clone(),
+            url: Some(link.to_string()),
+            text,
+        })
     }
 
     /// One GraphQL call. GraphQL answers errors with HTTP 200 and an `errors` list:
@@ -208,6 +304,24 @@ impl GithubProvider {
         let pages: Vec<Vec<GhFile>> = self.get_pages(first_url).await?;
         Ok(pages.into_iter().flatten().map(GhFile::into_diff).collect())
     }
+}
+
+/// `host` or `host:port` (the port only when it is not the scheme's default).
+fn authority(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+/// One PRD file in repository `repo` of the PR's owner: decoded path without leading `/`, and
+/// the ref to read it at.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct BlobFile {
+    repo: String,
+    path: String,
+    git_ref: String,
 }
 
 /// URL `rel="next"` dari nilai header `Link`, kalau ada. URL bisa memuat koma literal
@@ -435,6 +549,86 @@ const RESOLVE_MUTATION: &str =
     "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }";
 const UNRESOLVE_MUTATION: &str =
     "mutation($id: ID!) { unresolveReviewThread(input: {threadId: $id}) { thread { id } } }";
+
+const REQUIREMENTS_QUERY: &str = concat!(
+    "query($owner: String!, $name: String!, $number: Int!) { ",
+    "repository(owner: $owner, name: $name) { pullRequest(number: $number) { ",
+    "closingIssuesReferences(first: 10) { nodes { ",
+    "number title body url repository { nameWithOwner } ",
+    "parent { number title body url repository { nameWithOwner } } } } } } }",
+);
+/// `REQUIREMENTS_QUERY` for older GHES, whose `Issue` has no `parent` (sub-issues).
+const REQUIREMENTS_QUERY_NO_PARENT: &str = concat!(
+    "query($owner: String!, $name: String!, $number: Int!) { ",
+    "repository(owner: $owner, name: $name) { pullRequest(number: $number) { ",
+    "closingIssuesReferences(first: 10) { nodes { ",
+    "number title body url repository { nameWithOwner } } } } } }",
+);
+
+#[derive(Deserialize)]
+struct GqlRequirementsData {
+    repository: Option<GqlRequirementsRepo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlRequirementsRepo {
+    pull_request: Option<GqlRequirementsPull>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlRequirementsPull {
+    closing_issues_references: Option<GqlIssues>,
+}
+
+#[derive(Deserialize)]
+struct GqlIssues {
+    #[serde(default)]
+    nodes: Vec<Option<GqlIssue>>,
+}
+
+#[derive(Deserialize)]
+struct GqlIssue {
+    number: i64,
+    title: String,
+    body: Option<String>,
+    url: String,
+    repository: GqlNameWithOwner,
+    #[serde(default)]
+    parent: Option<Box<GqlIssue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlNameWithOwner {
+    name_with_owner: String,
+}
+
+impl GqlIssue {
+    fn body(&self) -> &str {
+        self.body.as_deref().unwrap_or_default()
+    }
+
+    fn key(&self) -> String {
+        format!("github:{}#{}", self.repository.name_with_owner, self.number)
+    }
+
+    /// `"{title}\n\n{body}"`, or the title alone when the body is empty.
+    fn doc(&self) -> RequirementDoc {
+        let text = if self.body().trim().is_empty() {
+            self.title.clone()
+        } else {
+            format!("{}\n\n{}", self.title, self.body())
+        };
+        RequirementDoc {
+            kind: RequirementKind::Issue,
+            title: self.title.clone(),
+            url: http_url(Some(self.url.clone())),
+            text,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct GqlRepoData {
@@ -846,6 +1040,79 @@ impl GitProvider for GithubProvider {
         Ok(threads)
     }
 
+    /// Closing issues (first 10); the `parent` of each (one level, at most 3 distinct stories in
+    /// link order; an issue without a parent is its own story); PRD blob links in each story's
+    /// body (at most 3, each fetched once). Older GHES without `parent` gets one retry without
+    /// it. A failed GraphQL call fails the method; a failed file is skipped.
+    async fn pr_requirements(
+        &self,
+        repo: &RepoRef,
+        pr: &PullRequest,
+        changed_paths: &[String],
+    ) -> Result<RequirementSet, GitError> {
+        let variables = json!({ "owner": repo.owner, "name": repo.name, "number": pr.number });
+        let data: GqlRequirementsData =
+            match self.graphql(REQUIREMENTS_QUERY, variables.clone()).await {
+                Err(GitError::Decode(msg)) if msg.contains("parent") => {
+                    self.graphql(REQUIREMENTS_QUERY_NO_PARENT, variables)
+                        .await?
+                }
+                other => other?,
+            };
+        let issues = data
+            .repository
+            .and_then(|r| r.pull_request)
+            .ok_or(GitError::NotFound)?
+            .closing_issues_references
+            .map(|c| c.nodes)
+            .unwrap_or_default();
+
+        let mut set = RequirementSet::default();
+        let mut stories: Vec<GqlIssue> = Vec::new();
+        for mut issue in issues.into_iter().flatten() {
+            let story = match issue.parent.take() {
+                Some(parent) => {
+                    set.linked.push(issue.doc());
+                    *parent
+                }
+                None => issue,
+            };
+            if stories.len() < MAX_STORIES && !stories.iter().any(|s| s.key() == story.key()) {
+                stories.push(story);
+            }
+        }
+
+        let mut fetched: HashMap<BlobFile, Option<RequirementDoc>> = HashMap::new();
+        for story in stories {
+            let mut targets: Vec<BlobFile> = Vec::new();
+            for link in extract_urls(story.body()) {
+                let Some(target) = self.blob_target(&link, repo, pr, changed_paths) else {
+                    continue;
+                };
+                if targets.contains(&target) {
+                    continue;
+                }
+                if targets.len() == MAX_FILES {
+                    break;
+                }
+                if !fetched.contains_key(&target) {
+                    let doc = self.blob_file(&repo.owner, &target, &link).await;
+                    fetched.insert(target.clone(), doc);
+                }
+                targets.push(target);
+            }
+            set.stories.push(RequirementStory {
+                key: story.key(),
+                doc: story.doc(),
+                files: targets
+                    .iter()
+                    .filter_map(|t| fetched.get(t).cloned().flatten())
+                    .collect(),
+            });
+        }
+        Ok(set)
+    }
+
     /// `https://api.github.com` clones from `https://github.com`, GHES `{origin}/api/v3` from
     /// `{origin}`, any other base (test servers) from the base itself.
     fn clone_spec(&self, repo: &RepoRef, pr: &PullRequest) -> Option<CloneSpec> {
@@ -867,5 +1134,29 @@ impl GitProvider for GithubProvider {
             expected_sha: pr.head_sha.clone(),
             auth_header: basic_auth_header("x-access-token", &self.token),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_web_host_maps_api_base() {
+        let host = |base: &str| {
+            GithubProvider::new(reqwest::Client::new(), base.into(), String::new()).web_host()
+        };
+        assert_eq!(
+            host("https://api.github.com").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host("https://ghe.corp/api/v3/").as_deref(),
+            Some("ghe.corp")
+        );
+        assert_eq!(
+            host("https://ghe.corp:8443/api/v3").as_deref(),
+            Some("ghe.corp:8443")
+        );
     }
 }
