@@ -37,10 +37,10 @@ crates/git      GitProvider, GitProviderFactory, CloneSpec, diff utilities, GitH
 crates/llm      LlmClient, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter (ChatService)
 crates/queue    Redis Streams job queue, delivery dedup, per-PR lock, worker heartbeats
 crates/plugins  admin-toggled optional plugins (codegraph): catalog, per-process install registry, verified downloader, CLI runner, CodeIndexBackend (no workspace deps)
-crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
+crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, requirements, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
 crates/server   axum: router(), state.rs, error.rs, auth.rs, spa.rs, webhooks.rs, doctor.rs, api/*
 crates/adus     binary (serve, gen-secret, check-config, doctor, healthcheck), worker loop & scheduler
-migrations/     sqlx migrations (0001..0011), embedded by crates/db
+migrations/     sqlx migrations (0001..0012), embedded by crates/db
 web/            SvelteKit SPA (adapter-static) + shadcn-svelte; web/build is embedded into the binary
 ```
 
@@ -79,7 +79,7 @@ Use the trace, not guesses, to diagnose review quality, refusals, timeouts or to
 1. **Run:** `cargo run -p adus -- serve --trace > .superpowers/run.log 2>&1` (or set `ADUS_TRACE=true`; `--trace` adds `adus_review=debug,adus_review::trace=trace` to `RUST_LOG`; the log has no colour codes when redirected).
 2. **Trigger:** in a second terminal, `cargo run -q -p adus -- rereview <repository_id> <pr_number>` queues a full review on the running serve (`repository_id` is in the review logs). Findings Adus already posted on the PR are dropped by Dedup, so use a fresh PR (or count `finding already raised in an existing thread` lines) when measuring detections.
 3. **Read:** wait for `job finished`, then search `.superpowers/run.log` for these events:
-   - `agent prompt`, which carries `call=` on single-turn calls (dedup, severity, enrich, prose_recovery, rule_shard, rule_judge, verify_diff_only, learn, thread_reply, thread_validate);
+   - `agent prompt`, which carries `call=` on single-turn calls (dedup, severity, enrich, prose_recovery, rule_shard, rule_judge, requirements_brief, verify_diff_only, learn, thread_reply, thread_validate);
    - `agent reasoning`, `agent text`, `agent tool call` and `agent tool result` for each step;
    - the `finder` / `verify` spans, and `rule_shard` / `rule_evidence` for the Sharded Rules;
    - `finder review log`, `finder dismissed` and `review stages finished`, which hold the stage counts, budget and timings.

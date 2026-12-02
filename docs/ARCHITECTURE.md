@@ -27,6 +27,7 @@ flowchart LR
         LlmRouter["LlmRouter (LRU multi-key, cooldowns, effort)"]
         Plugins["PluginRegistry (codegraph install status per process, crates/plugins)"]
         Index["Per-review code index (background codegraph in the clone)"]
+        Reqs["Requirements stage (linked work items / issues, story, PRD brief)"]
     end
 
     subgraph Storage["State & Queue"]
@@ -71,6 +72,10 @@ flowchart LR
     Plugins --> Data
     Engine -->|"codegraph_for_review"| Plugins
     Engine -->|"CodeIndex::start after the clone"| Index
+    Engine -->|"requirements::load, concurrent with the clone and Finder"| Reqs
+    Reqs -->|"pr_requirements (PAT: Work Items / Issues read)"| GitHosts
+    Reqs -->|"brief cache requirement_briefs, requirements_brief call"| PG
+    Reqs -->|"agent::chat_single_turn"| LlmRouter
     Index -->|"cleared-env codegraph child"| Clones
 ```
 
@@ -82,7 +87,7 @@ Dependencies across the Rust workspace are strictly acyclic:
 
 ```text
 crates/core     Config, AES-256-GCM Cipher, default ignore globs, shared domain types (ReviewMode, Job, normalize_path)
-crates/db       sqlx Postgres pool + embedded migrations (0001..0011); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs, plugins
+crates/db       sqlx Postgres pool + embedded migrations (0001..0012); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
 crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utilities (commentable_lines, commentable_hunks, unified_patch), GitHub & Azure clients
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
@@ -202,7 +207,7 @@ Within each review run (`start = Instant::now()` in `Engine::run`), stage deadli
   - **Gemini:** 3+/4+ models receive `thinkingConfig.thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`); older/unversioned models receive `thinkingBudget`. Thought signatures are preserved in `provider_meta`.
   - **OpenRouter:** `OpenAiClient` detects `openrouter.ai` / `*.openrouter.ai` hosts and sends `reasoning: {"effort": ...}` + `provider: {"require_parameters": true}`, retrying once without `require_parameters` on `"no endpoints found"`.
   - **Effort Fallback:** If a non-404 `Invalid` response indicates unsupported reasoning parameters or token-cap overflow while `effort` is set, the client transparently retries once with `effort: None`.
-- **Prompt Caching:** Anthropic places up to 4 `cache_control: {"type": "ephemeral"}` breakpoints (system prompt, last tool definition, last block of latest user/tool message). Both Finder and Verifier keep static system prefixes and append-only message histories so prefix caching remains intact across steps and Synthesis Rescue.
+- **Prompt Caching:** Anthropic places up to 4 `cache_control: {"type": "ephemeral"}` breakpoints (system prompt, last tool definition, last block of latest user/tool message). The Verifier also puts a breakpoint at the end of its PR-wide user-prompt prefix (the `CACHE_BREAK` marker, U+001E, which the client splits on and strips from the wire text), so every candidate of a review shares the cached `<pr_manifest>` / `<requirements>` prefix. Both Finder and Verifier keep static system prefixes and append-only message histories so prefix caching remains intact across steps and Synthesis Rescue.
 - **Usage Accounting:** Every call writes a row to `llm_usage` (`input_tokens` normalized across providers to include `cache_read_tokens` + `cache_write_tokens`, plus `output_tokens`, `latency_ms`, `success`, `error_kind`).
 
 ---
@@ -325,6 +330,7 @@ In `ReviewMode::Generalist` (default, and also forced for Small PRs), each ~40K-
 flowchart TD
     Entry["PR Target Filtering & Mode = Generalist"] --> SmallCheck{"Small PR fast path?"}
 
+    Entry --> ReqStage["Requirements stage starts first (settings.requirements_context): pr_requirements -> per-story brief (cache or fast call) -> bounded by the 55% Finder deadline; failure or lateness = no requirements"]
     SmallCheck -- Yes --> DiffSetup["No clone (toolbox = None), forces Generalist diff-only, single pass (no Synthesis Rescue, no Sharded Rules)"]
     SmallCheck -- No --> Clone["GitCliCloner (60s cap, bounded by 55% Finder deadline)"]
     Clone -- "Auth error" --> FatalAuth["Mark Connection invalid -> Fatal"]
@@ -360,7 +366,8 @@ flowchart TD
         MergePasses --> Collect["collect_candidates: keep_valid_batch + dedup_exact (file, line, title)"]
         RerunAll --> Collect
 
-        Collect --> Verifier["Verifier (80% deadline, primary @ High, concurrency 4, verify_order queue)"]
+        Collect --> Verifier["Verifier (80% deadline, primary @ High, concurrency 4, verify_order queue; awaits the requirements stage: requirements section + search_requirements for non-security candidates)"]
+        ReqStage -.-> Verifier
         Verifier --> VLight["Light Pass (7-step ReAct w/ widen_short_reads, or 1 diff-only call if no tools / budget exhausted)"]
         VLight -- "Refuted" --> DropRef["Dropped (refuted)"]
         VLight -- "Provider err / deadline" --> DropUnv["Dropped (unverified)"]
@@ -417,7 +424,8 @@ In `ReviewMode::Specialists` (configured globally, per-repo, or via `@adudu revi
 
 ```mermaid
 flowchart TD
-    Entry["PR Target Filtering & Mode = Specialists (unless forced to Generalist by Small PR)"] --> Clone["GitCliCloner (60s cap, bounded by 55% Finder deadline = 16.5m)"]
+    Entry["PR Target Filtering & Mode = Specialists (unless forced to Generalist by Small PR)"] --> ReqStage["Requirements stage (concurrent, bounded by the 55% Finder deadline)"]
+    Entry --> Clone["GitCliCloner (60s cap, bounded by 55% Finder deadline = 16.5m)"]
     Clone -- "Ok" --> Setup["Load repository_instructions + Toolbox/ToolCache (+ background code index when codegraph is on and Ready) + ~40K-char DiffBatches"]
     Clone -- "Non-auth failure/timeout" --> SetupDiff["Diff-only fallback (toolbox = None)"]
 
@@ -463,7 +471,8 @@ flowchart TD
         CheckTools -- No --> Collect
 
         RerunDiff --> Collect["collect_candidates: Partial failure -> warning note (fails only if ALL tasks failed); keep_valid_batch + dedup_exact across specialists"]
-        Collect --> Verifier["Verifier (80% deadline = 24m, primary @ High, concurrency 4): verify_order sorts Security -> Bug -> Performance -> RepoInstruction, then Pass1 -> ProseRecovery -> SynthesisRescue"]
+        ReqStage -.-> Verifier
+        Collect --> Verifier["Verifier (80% deadline = 24m, primary @ High, concurrency 4; requirements section + search_requirements for non-security candidates): verify_order sorts Security -> Bug -> Performance -> RepoInstruction, then Pass1 -> ProseRecovery -> SynthesisRescue"]
         Verifier --> VLight["Light Pass (7 steps) -> Evidence Gate (10 steps if tool run & !investigated_by_finder)"]
     end
 
@@ -490,6 +499,7 @@ flowchart TD
   2. Origin: `Pass1` -> `ProseRecovery` -> `SynthesisRescue`
   3. Original position
 - **Two-tier verification:** Every queued candidate gets a **Light** run (`VERIFY_LIGHT_MAX_STEPS = 7` with `widen_short_reads` + `no_tools_on_last_step`, or a single diff-only call `verify_diff_only` if tools are disabled or the token budget is exhausted). Findings kept by a tool-enabled Light run on a file the Finder never opened (`!investigated_by_finder`) enter the **Evidence Gate** (`VERIFY_FULL_MAX_STEPS = 10`). If the Evidence Gate is cut or fails without a verdict, the Light `Kept` verdict stands.
+- **Requirements context:** the requirements stage (`requirements.rs`) runs concurrently with the clone and the Finder under the Finder deadline and hands the Verifier a `Requirements { brief, full }` (per-story brief of verbatim-checked quotes, cached per connection in `requirement_briefs`; `full` = every fetched work item / issue / PRD text). The brief goes into the Verifier's user prompt as `<requirements>` after `<pr_manifest>` (the `CACHE_BREAK` marker follows it), and tool-enabled runs also get `search_requirements`. **Security candidates get neither.** A drop must carry a `requirement_quote`; code keeps the finding when the quote is in neither the brief nor `full`. A late, failed or empty stage means the Verifier runs as before.
 - **Unreadable vs. Unverified:** A Light/diff-only run that finishes and replies with unreadable text **keeps** the finding (`kept_unreadable`); a run cut by the deadline or failing with a chat error drops it (`dropped_unverified`).
 
 ### Post-Verify Funnel (`dedup.rs`, `severity.rs`, `enrich.rs`)
