@@ -171,3 +171,32 @@ pub enum GitError {
     #[error("decode error: {0}")]
     Decode(String),
 }
+
+/// Requirement context for a PR: directly linked items plus their parent stories.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequirementSet {
+    pub linked: Vec<RequirementDoc>,
+    pub stories: Vec<RequirementStory>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequirementStory {
+    pub key: String,
+    pub doc: RequirementDoc,
+    pub files: Vec<RequirementDoc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequirementDoc {
+    pub kind: RequirementKind,
+    pub title: String,
+    pub url: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequirementKind {
+    WorkItem,
+    Issue,
+    File,
+}
