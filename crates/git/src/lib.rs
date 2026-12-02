@@ -11,7 +11,7 @@ use async_trait::async_trait;
 pub use adus_core::types::{ConnectionKind, normalize_path};
 pub use azure::AzureProvider;
 pub use github::GithubProvider;
-pub use text::{extract_urls, html_to_text};
+pub use text::{decode_entities, extract_urls, html_to_text};
 pub use types::{
     CloneSpec, FileDiff, FileStatus, GitError, InlineComment, PatOwner, PostedComment, PrThread,
     PrThreadComment, PullRequest, RemoteRepo, RepoRef, RequirementDoc, RequirementKind,

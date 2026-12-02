@@ -23,7 +23,7 @@ fn decode_entity(name: &str) -> Option<char> {
 }
 
 /// Decodes the entities Azure/GitHub emit; unknown ones are kept verbatim.
-fn decode_entities(s: &str) -> String {
+pub fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
