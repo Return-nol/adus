@@ -221,25 +221,50 @@ impl GithubProvider {
         query: &str,
         variables: Value,
     ) -> Result<T, GitError> {
+        let resp = self.graphql_response(query, variables).await?;
+        if let Some(err) = resp.errors.first() {
+            return Err(err.to_error());
+        }
+        gql_data(resp.data.unwrap_or(Value::Null))
+    }
+
+    /// The raw GraphQL answer: `data` and `errors` together, for callers that accept partial data.
+    async fn graphql_response(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<GqlResponse, GitError> {
         let body = json!({ "query": query, "variables": variables });
         let req = self.post(&self.graphql_url()).json(&body);
-        let resp: GqlResponse = decode(self.send(req).await?).await?;
-        if let Some(err) = resp.errors.first() {
-            return Err(match err.kind.as_deref() {
-                Some("NOT_FOUND") => GitError::NotFound,
-                Some("RATE_LIMITED") => GitError::RateLimited,
-                Some("FORBIDDEN") => GitError::Status(403),
-                _ => GitError::Decode(
-                    format!("graphql: {}", err.message)
-                        .chars()
-                        .take(DECODE_DETAIL_CHARS)
-                        .collect(),
-                ),
-            });
+        decode(self.send(req).await?).await
+    }
+
+    /// The requirements query's pull request. Field errors on single nodes (an issue or parent
+    /// the PAT cannot read comes back `null` next to an `errors` entry) are debug-logged and the
+    /// rest is used; with no pull request in `data`, the first error is returned.
+    async fn requirements_pull(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<GqlRequirementsPull, GitError> {
+        let resp = self.graphql_response(query, variables).await?;
+        let data: Option<GqlRequirementsData> = match resp.data {
+            Some(v) if !v.is_null() => Some(gql_data(v)?),
+            _ => None,
+        };
+        match (
+            data.and_then(|d| d.repository?.pull_request),
+            resp.errors.first(),
+        ) {
+            (Some(pull), _) => {
+                for err in &resp.errors {
+                    tracing::debug!(kind = ?err.kind, message = %err.message, "github requirement node skipped");
+                }
+                Ok(pull)
+            }
+            (None, Some(err)) => Err(err.to_error()),
+            (None, None) => Err(GitError::NotFound),
         }
-        serde_json::from_value(resp.data.unwrap_or(Value::Null)).map_err(|e| {
-            GitError::Decode(e.to_string().chars().take(DECODE_DETAIL_CHARS).collect())
-        })
     }
 
     /// The review thread whose first comment is `root`: `(node id, isResolved)`.
@@ -535,6 +560,29 @@ struct GqlError {
     kind: Option<String>,
     #[serde(default)]
     message: String,
+}
+
+impl GqlError {
+    /// `NOT_FOUND` → `NotFound`, `RATE_LIMITED` → `RateLimited`, `FORBIDDEN` → `Status(403)`,
+    /// anything else → `Decode("graphql: <message>")`.
+    fn to_error(&self) -> GitError {
+        match self.kind.as_deref() {
+            Some("NOT_FOUND") => GitError::NotFound,
+            Some("RATE_LIMITED") => GitError::RateLimited,
+            Some("FORBIDDEN") => GitError::Status(403),
+            _ => GitError::Decode(
+                format!("graphql: {}", self.message)
+                    .chars()
+                    .take(DECODE_DETAIL_CHARS)
+                    .collect(),
+            ),
+        }
+    }
+}
+
+fn gql_data<T: DeserializeOwned>(data: Value) -> Result<T, GitError> {
+    serde_json::from_value(data)
+        .map_err(|e| GitError::Decode(e.to_string().chars().take(DECODE_DETAIL_CHARS).collect()))
 }
 
 /// `fullDatabaseId` is a `BigInt`, which GitHub encodes as a string (`databaseId` is deprecated).
@@ -1043,7 +1091,8 @@ impl GitProvider for GithubProvider {
     /// Closing issues (first 10); the `parent` of each (one level, at most 3 distinct stories in
     /// link order; an issue without a parent is its own story); PRD blob links in each story's
     /// body (at most 3, each fetched once). Older GHES without `parent` gets one retry without
-    /// it. A failed GraphQL call fails the method; a failed file is skipped.
+    /// it. A failed GraphQL call fails the method; an unreadable issue or parent, or a failed
+    /// file, is skipped.
     async fn pr_requirements(
         &self,
         repo: &RepoRef,
@@ -1051,18 +1100,17 @@ impl GitProvider for GithubProvider {
         changed_paths: &[String],
     ) -> Result<RequirementSet, GitError> {
         let variables = json!({ "owner": repo.owner, "name": repo.name, "number": pr.number });
-        let data: GqlRequirementsData =
-            match self.graphql(REQUIREMENTS_QUERY, variables.clone()).await {
-                Err(GitError::Decode(msg)) if msg.contains("parent") => {
-                    self.graphql(REQUIREMENTS_QUERY_NO_PARENT, variables)
-                        .await?
-                }
-                other => other?,
-            };
-        let issues = data
-            .repository
-            .and_then(|r| r.pull_request)
-            .ok_or(GitError::NotFound)?
+        let pull = match self
+            .requirements_pull(REQUIREMENTS_QUERY, variables.clone())
+            .await
+        {
+            Err(GitError::Decode(msg)) if msg.contains("parent") => {
+                self.requirements_pull(REQUIREMENTS_QUERY_NO_PARENT, variables)
+                    .await?
+            }
+            other => other?,
+        };
+        let issues = pull
             .closing_issues_references
             .map(|c| c.nodes)
             .unwrap_or_default();

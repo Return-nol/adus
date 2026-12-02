@@ -1211,3 +1211,66 @@ async fn github_requirements_retry_without_parent_on_old_ghes() {
     assert_eq!(keys, ["github:acme/app#5"]);
     assert_eq!(set.stories[0].doc.text, "Story\n\nBody");
 }
+
+#[tokio::test]
+async fn github_requirements_skip_inaccessible_parent() {
+    let server = MockServer::start().await;
+    let parent = issue(
+        2,
+        "Refunds",
+        "https://github.com/acme/docs/blob/main/prd/refund.md",
+        None,
+    );
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "repository": { "pullRequest": { "closingIssuesReferences": { "nodes": [
+                issue(5, "Task A", "A", None),
+                issue(6, "Task B", "B", Some(parent)),
+            ] } } } },
+            "errors": [{
+                "type": "FORBIDDEN",
+                "message": "Resource not accessible by personal access token",
+                "path": ["repository", "pullRequest", "closingIssuesReferences", "nodes", 0, "parent"]
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/docs/contents/prd/refund.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("prd"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &[])
+        .await
+        .unwrap();
+    let keys: Vec<&str> = set.stories.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["github:acme/app#5", "github:acme/app#2"]);
+    assert_eq!(set.stories[1].files[0].text, "prd");
+    let linked: Vec<&str> = set.linked.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(linked, ["Task B"]);
+}
+
+#[tokio::test]
+async fn github_requirements_forbidden_without_data_is_err() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": null,
+            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(err, GitError::Status(403));
+}
