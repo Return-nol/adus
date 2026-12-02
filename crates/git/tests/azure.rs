@@ -1211,6 +1211,7 @@ async fn mock_work_items(server: &MockServer, ids: &str, items: Vec<Value>) {
         .and(path("/acme/_apis/wit/workitems"))
         .and(query_param("ids", ids))
         .and(query_param("$expand", "relations"))
+        .and(query_param("errorPolicy", "omit"))
         .and(query_param("api-version", "7.1"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -1456,4 +1457,42 @@ async fn azure_pr_requirements_without_work_items_is_empty() {
         .await
         .unwrap();
     assert_eq!(set, adus_git::RequirementSet::default());
+}
+
+#[tokio::test]
+async fn azure_work_items_unauthorized_is_err() {
+    let server = MockServer::start().await;
+    mock_pr_work_items(&server, &["11"]).await;
+    Mock::given(method("GET"))
+        .and(path("/acme/_apis/wit/workitems"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = provider(&server)
+        .pr_requirements(&repo(), &pr(), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(err, GitError::Unauthorized);
+}
+
+#[tokio::test]
+async fn azure_work_items_null_entry_is_skipped() {
+    let server = MockServer::start().await;
+    mock_pr_work_items(&server, &["11", "12"]).await;
+    // `errorPolicy=omit`: a deleted or inaccessible item comes back as `null`.
+    mock_work_items(
+        &server,
+        "11,12",
+        vec![Value::Null, work_item(12, "Task", "", "", &[])],
+    )
+    .await;
+
+    let set = provider(&server)
+        .pr_requirements(&repo(), &pr(), &[])
+        .await
+        .unwrap();
+    assert_eq!(set.linked.len(), 1);
+    assert_eq!(set.linked[0].title, "Task 12");
 }

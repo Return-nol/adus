@@ -266,17 +266,20 @@ impl AzureProvider {
     }
 
     /// One `wit/workitems` batch with relations. `fields` cannot be combined with `$expand`, so
-    /// every field comes back.
+    /// every field comes back. `errorPolicy=omit` keeps one deleted or inaccessible item from
+    /// failing the batch; such entries are dropped.
     async fn work_items(&self, ids: &[i64]) -> Result<Vec<AzWorkItem>, GitError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
-        let req = self
-            .get(&self.org_url("/wit/workitems"))
-            .query(&[("ids", ids.join(",").as_str()), ("$expand", "relations")]);
+        let req = self.get(&self.org_url("/wit/workitems")).query(&[
+            ("ids", ids.join(",").as_str()),
+            ("$expand", "relations"),
+            ("errorPolicy", "omit"),
+        ]);
         let items: AzWorkItems = decode(self.send(req).await?).await?;
-        Ok(items.value)
+        Ok(items.value.into_iter().flatten().collect())
     }
 
     /// `"{title}\n\n{description}\n\nAcceptance criteria:\n{AC}"`, empty parts left out.
@@ -431,7 +434,14 @@ struct PrdFile {
 const STORY_TYPES: [&str; 3] = ["User Story", "Product Backlog Item", "Requirement"];
 
 type AzWorkItemRefs = AzList<AzResourceRef>;
-type AzWorkItems = AzList<AzWorkItem>;
+/// `null` entries are items `errorPolicy=omit` could not return.
+type AzWorkItems = AzList<Option<AzWorkItem>>;
+
+/// A missing PAT scope (401/403) affects every work item, so it fails the call instead of
+/// skipping one item.
+fn is_auth_error(e: &GitError) -> bool {
+    matches!(e, GitError::Unauthorized | GitError::Status(403))
+}
 
 /// `ResourceRef`: the id is a string.
 #[derive(Deserialize)]
@@ -1058,8 +1068,8 @@ impl GitProvider for AzureProvider {
 
     /// Linked work items (first 10); stories among them plus the `Hierarchy-Reverse` parent of
     /// every other item (one level, at most 3 stories in link order); PRD files linked from
-    /// each story's description (at most 3, each fetched once). Only the first call can fail
-    /// the method: later failures skip that item or file.
+    /// each story's description (at most 3, each fetched once). The linked-items call and a
+    /// 401/403 on a work-items batch fail the method; any other failure skips that item or file.
     async fn pr_requirements(
         &self,
         repo: &RepoRef,
@@ -1075,10 +1085,14 @@ impl GitProvider for AzureProvider {
             .filter_map(|r| r.id.parse().ok())
             .take(MAX_LINKED)
             .collect();
-        let mut items = self.work_items(&ids).await.unwrap_or_else(|error| {
-            tracing::debug!(%error, "azure linked work items skipped");
-            Vec::new()
-        });
+        let mut items = match self.work_items(&ids).await {
+            Ok(items) => items,
+            Err(e) if is_auth_error(&e) => return Err(e),
+            Err(error) => {
+                tracing::debug!(%error, "azure linked work items skipped");
+                Vec::new()
+            }
+        };
         items.sort_by_key(|i| ids.iter().position(|id| *id == i.id));
 
         let mut set = RequirementSet::default();
@@ -1102,6 +1116,7 @@ impl GitProvider for AzureProvider {
             .collect();
         match self.work_items(&parents).await {
             Ok(found) => items.extend(found),
+            Err(e) if is_auth_error(&e) => return Err(e),
             Err(error) => tracing::debug!(%error, "azure parent work items skipped"),
         }
 
