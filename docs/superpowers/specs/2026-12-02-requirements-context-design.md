@@ -109,7 +109,7 @@ MCP does not imply on-demand, and on-demand does not need MCP: Adus already runs
 A new trait method with a default implementation, so fakes and future providers keep compiling:
 
 ```rust
-async fn pr_requirements(&self, repo: &RepoRef, pr: &PullRequest) -> Result<RequirementSet, GitError> { Ok(RequirementSet::default()) }
+async fn pr_requirements(&self, repo: &RepoRef, pr: &PullRequest, changed_paths: &[String]) -> Result<RequirementSet, GitError> { Ok(RequirementSet::default()) }
 
 #[derive(Default)]
 pub struct RequirementSet {
@@ -219,7 +219,7 @@ Steps:
   - `<requirements>` joins the untrusted-data list.
 - **Quote check in code (my call):**
   - `submit_verdict` (and the JSON-answer form) gains an optional `requirement_quote` field. The Verifier must fill it when it drops a finding because a requirement says the behaviour is wanted.
-  - With `keep = false` and a `requirement_quote` whose normalized text is not a substring of the brief or of a `search_requirements` result returned in the same verification, the finding is **kept**. This is logged in the trace as `requirement quote not found`.
+  - With `keep = false` and a `requirement_quote` whose normalized text is not a substring of the brief or of any fetched requirement text (`full`), the finding is **kept**. This is logged in the trace as `requirement quote not found`.
   - A drop without the field is judged as today.
 - **Unchanged:** `<pr_description>` is still never enough on its own.
 
