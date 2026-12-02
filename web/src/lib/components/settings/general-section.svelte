@@ -56,7 +56,7 @@
 					<Label for="s-requirements">Requirements context</Label>
 					<p class="text-xs leading-relaxed text-muted-foreground">
 						Use linked work items or issues, their parent story and linked PRD files as review
-						context (Azure needs the PAT scope Work Items: Read)
+						context (the PAT needs Azure Work Items: Read, or GitHub Issues: Read)
 					</p>
 				</div>
 				<Switch id="s-requirements" bind:checked={form.requirementsContext} />

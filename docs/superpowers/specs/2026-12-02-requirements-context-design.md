@@ -7,11 +7,11 @@ Date: 2026-12-02 · Status: implemented · Size: project
 The code follows this design except for the points below. Where a section differs, the code and [SPEC.md](../../SPEC.md) (§§3.1, 5, 8.4) are right.
 
 - Azure work-items batch calls use `errorPolicy=omit` and skip omitted (missing) items. A 401/403 on a work-items batch (Azure), or a GitHub GraphQL call with no usable data, makes `pr_requirements` return `Err`; the stage turns it into one `warn` naming the likely missing PAT scope (Azure Work Items Read, GitHub Issues read), runs the review without requirements and never marks the connection unauthorized.
-- GitHub partial GraphQL data skips only the unreadable issues or parents; the call is retried once without `parent` on older GHES.
+- GitHub partial GraphQL data skips only the unreadable issues or parents (one `warn` naming the likely missing scope when an error is `FORBIDDEN`); the call is retried once without `parent` on older GHES.
 - GitHub PRD version exception: a file in the PR's own repo that the PR changes is read at the PR head, even though a blob link always names a ref (rule 1 would otherwise always win).
 - An issue with an empty body uses its title alone. Any parent counts as a story, regardless of its type; Azure also treats `Requirement` as a story type.
 - The linked-items block is sized first; story briefs share the rest of the 8,000 chars, with forward carry of unused share.
-- `quote_found` checks the brief or the full fetched texts. `search_requirements` ranks sections by case-insensitive substring hits (terms under 3 chars ignored).
+- `quote_found` checks any fetched requirement text (`full`) only, not the brief (its source labels are model-written), after trimming surrounding quotation marks (`"`, `“`, `”`, `'`) and whitespace from the quote. A `requirement_quote` that is not a string, or that a truncated reply cut off (only a bare `"keep": false` could be read), counts as unfound, so the finding is kept. A quote that is not found is a `warn`. `search_requirements` ranks sections by case-insensitive substring hits (terms under 3 chars ignored).
 - The brief fallback (not cached) applies when the call fails or no quote survives the verbatim check.
 - The requirements stage starts before the clone, is bounded by the Finder deadline, and a late result is ignored.
 - `VerifyInput` gains `requirements_toolbox`; security candidates never get `<requirements>` or the search tool.
