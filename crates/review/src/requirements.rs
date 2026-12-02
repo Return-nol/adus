@@ -332,36 +332,41 @@ fn fallback(story: &RequirementStory) -> String {
 }
 
 /// The group briefs in link order, then the `linked` texts (each ≤ [`LINKED_CHARS`]) under a
-/// `Linked items:` line, together ≤ [`BRIEF_CHARS`]. The budget is split evenly across the parts
-/// (the linked block counts as one), and a part's unused share goes to the next.
+/// `Linked items:` line, together ≤ [`BRIEF_CHARS`]. The linked block reserves what it needs, at
+/// most one even share; the rest is split evenly across the group briefs, a brief's unused share
+/// going to the next and what is left at the end to the linked block.
 fn assemble(group_briefs: &[String], linked: &[RequirementDoc]) -> String {
-    let mut parts: Vec<Cow<'_, str>> = group_briefs
+    let briefs: Vec<&str> = group_briefs
         .iter()
+        .map(String::as_str)
         .filter(|brief| !brief.trim().is_empty())
-        .map(|brief| Cow::Borrowed(brief.as_str()))
         .collect();
-    if !linked.is_empty() {
+    let linked_block = (!linked.is_empty()).then(|| {
         let items: Vec<String> = linked
             .iter()
             .map(|doc| cut(&normalize(&doc.text), LINKED_CHARS).into_owned())
             .collect();
-        parts.push(Cow::Owned(format!(
-            "Linked items:\n{}",
-            items.join(SEPARATOR)
-        )));
-    }
-    if parts.is_empty() {
+        format!("Linked items:\n{}", items.join(SEPARATOR))
+    });
+    let parts = briefs.len() + usize::from(linked_block.is_some());
+    if parts == 0 {
         return String::new();
     }
-    let budget = BRIEF_CHARS.saturating_sub((parts.len() - 1) * SEPARATOR.len());
-    let share = budget / parts.len();
+    let budget = BRIEF_CHARS.saturating_sub((parts - 1) * SEPARATOR.len());
+    let reserve = linked_block
+        .as_deref()
+        .map_or(0, |block| block.chars().count().min(budget / parts));
+    let share = (budget - reserve) / briefs.len().max(1);
     let mut carry = 0;
-    let mut out = Vec::with_capacity(parts.len());
-    for part in &parts {
+    let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(parts);
+    for brief in briefs {
         let allowance = share + carry;
-        let kept = cut(part, allowance);
+        let kept = cut(brief, allowance);
         carry = allowance - kept.chars().count();
         out.push(kept);
+    }
+    if let Some(block) = &linked_block {
+        out.push(cut(block, reserve + carry));
     }
     out.join(SEPARATOR)
 }
@@ -465,6 +470,14 @@ mod tests {
         assert!(out.contains("Linked items:"));
         let x = out.matches('x').count();
         assert!((1_900..=2_000).contains(&x), "x = {x}");
+        // The story keeps everything the linked block does not need.
+        assert_eq!(out.chars().count(), 8_000);
+
+        let briefs = ["a".repeat(7_000)];
+        let linked = [doc(RequirementKind::Issue, "Task", &"x".repeat(200))];
+        let out = assemble(&briefs, &linked);
+        assert_eq!(out.matches('a').count(), 7_000);
+        assert_eq!(out.matches('x').count(), 200);
     }
 
     #[test]
