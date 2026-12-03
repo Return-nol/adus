@@ -138,3 +138,10 @@ Cause unknown: harness or model. Kodus has not been run on Sonnet 5.5 here, so t
 - Verifier: dropped-quote count is a `debug!` log, not a `trace.rs` event; the system prompt never names `search_requirements` (check usage in a live trace); a stray U+001E in untrusted PR text moves the cache split (cache hit rate only); long unwrapped rustdoc on `build_user_prompt`; `review_stages` has 8 parameters
 - Tests/hygiene: `brief_key_changes_with_input_and_version` never changes the version; DB settings round-trip uses the default `requirements_context = true`; `test_support::msg_text` returns only the first part; `gemini::wire_contents` is `pub(crate)` only for an OpenAI test
 - Web: Settings switch help text lacks `aria-describedby`
+- PRD link slots: a link that fails to read (404, binary such as PDF/DOCX) still takes one of the 3 file slots per story (`targets.push` runs before the fetch result is checked); count only files that were read
+- Links in the story's Acceptance Criteria field (`Microsoft.VSTS.Common.AcceptanceCriteria`) are not followed; only `System.Description` is scanned for PRD/runbook/API-contract links
+
+## Thread replies sometimes missing (reported 2026-12-03, Azure PR ms-go-promo #14230 on prod v0.3.0)
+
+- Adus sometimes does not answer a reply in its thread. Not yet diagnosed: needs the unanswered thread's `discussionId` and the prod log (`grep 'pr_number=14230' | grep -E 'thread_reply|thread reply|pr_comment'`) plus its `review_threads` row (`outcome`, `adus_replies`)
+- Silent paths with no log in `threads.rs::thread_reply`: no `review_threads` row (summary/info thread, or a new comment instead of a reply, unless `@adudu`), a later Adus comment already in the thread (e.g. push validation answered first), `max_thread_replies` (5) reached, the comment's author has no `uniqueName`; logged as `WARN`: verdict outside the 6 known values or empty `reply`, non-retryable LLM error; webhook never delivered (check Azure Service hooks history)
