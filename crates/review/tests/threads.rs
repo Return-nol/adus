@@ -158,6 +158,38 @@ async fn fixed_reply_resolves_thread(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn reply_shows_changed_files_the_thread_names(pool: PgPool) {
+    let (s, chat) = setup(&pool).await;
+    let file = |path: &str, line: &str| FileDiff {
+        path: path.into(),
+        old_path: None,
+        status: FileStatus::Modified,
+        patch: Some(format!("@@ -1,1 +1,2 @@\n fn x() {{}}\n+{line}\n")),
+    };
+    s.git.state().full.extend([
+        file("src/backoff.rs", "pub fn backoff() -> u64 { 100 }"),
+        file("src/unrelated.rs", "pub fn noise() {}"),
+    ]);
+    s.git.state().thread = Some(thread(vec![comment(
+        "c1",
+        false,
+        "Fixed: the delay comes from backoff.rs, line 2.",
+    )]));
+    chat.reply(&answer("fixed", "", "Backs off.", "Confirmed."));
+
+    reply_to(&s, "t0", "c1").await;
+
+    let prompt = chat.prompt();
+    assert!(prompt.contains("    2 +     sleep(backoff);"), "{prompt}");
+    assert!(prompt.contains("--- src/backoff.rs"), "{prompt}");
+    assert!(
+        prompt.contains("pub fn backoff() -> u64 { 100 }"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("noise"), "{prompt}");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn by_design_with_reason_sets_status_and_reason(pool: PgPool) {
     let (s, chat) = setup(&pool).await;
     chat.reply(&answer(
