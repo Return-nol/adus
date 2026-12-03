@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { api } from '#lib/api.js';
 	import type { Busy } from '#lib/busy.svelte.js';
-	import { confirm } from '#lib/confirm.svelte.js';
 	import * as Rows from '#lib/components/rows/index.js';
 	import SearchInput from '#lib/components/search-input.svelte';
 	import * as Section from '#lib/components/section/index.js';
@@ -15,6 +14,7 @@
 	import RiPencilLine from 'remixicon-svelte/icons/pencil-line';
 	import InheritedRules from './inherited-rules.svelte';
 	import {
+		confirmDeleteRule,
 		deleteButtonClass,
 		ruleColumns,
 		ruleHeaders,
@@ -71,14 +71,6 @@
 			count: rules.filter((r) => r.severity === s).length
 		}))
 	]);
-
-	function askDelete(r: Rule) {
-		confirm({
-			title: `Delete “${r.title}”?`,
-			text: 'Adus will no longer enforce this rule when it reviews pull requests. This cannot be undone.',
-			run: () => busy.run(r.id, () => api('DELETE', `/rules/${r.id}`))
-		});
-	}
 
 	function resetRuleFilters() {
 		ruleQuery = '';
@@ -189,7 +181,7 @@
 								aria-label={`Delete ${r.title}`}
 								title="Delete rule"
 								disabled={busy.has(r.id)}
-								onclick={() => askDelete(r)}
+								onclick={() => confirmDeleteRule(r, busy)}
 							>
 								<RiDeleteBinLine />
 							</Button>

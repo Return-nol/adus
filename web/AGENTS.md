@@ -10,7 +10,7 @@ Binding visual spec: [DESIGN.md](../docs/DESIGN.md) · Functional spec: [docs/SP
   - Signed-in pages live under `routes/(app)/`, whose `+layout.ts` checks `/auth/status` and `/auth/me` (redirects to `/setup` or `/login`) and sets `session.user` (`web/src/lib/session.svelte.ts`). `/login` and `/setup` redirect away in their own `+page.ts`.
   - All HTTP calls go through `web/src/lib/api.ts` (prefix `/api/v1`, `credentials: 'include'`, throws `ApiError`, redirects to `/login` on 401 unless `{ redirectOn401: false }`). Show a mutation failure with `toastError(e)` or `errorMessage(e)`; never write the fallback text yourself.
 - **UI patterns & RBAC:**
-  - Dialogs follow `web/src/lib/components/*-dialog.svelte`.
+  - Dialogs follow `web/src/lib/components/*-dialog.svelte`. Long edit forms use a right slide-over sheet like `rules/rule-sheet.svelte` (form fills the sheet, scrolling body, `Sheet.Footer` with Delete left, Cancel/Save right). Size a sheet with `data-[side=right]:` variants (e.g. `data-[side=right]:w-full data-[side=right]:sm:max-w-[560px]`); plain `w-*`/`max-w-*` lose to the base `w-3/4 sm:max-w-sm`.
   - Destructive actions confirm through `confirm({ title, text, run })` from `#lib/confirm.svelte.js` (one `ConfirmDialog` lives in the `(app)` layout; `action` defaults to Delete, `destructive: false` for neutral actions); notices use Sonner toasts (do not re-enable `richColors`).
   - Role `user` sees pages read-only with admin controls hidden or disabled via `session.user.role` (except Rules/Memory management and Profile).
   - Never reconstruct repository `display_name` in the frontend; always display the server-provided `display_name`.

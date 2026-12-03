@@ -236,7 +236,7 @@
 						<div class="my-1.5 h-px bg-border/80" aria-hidden="true"></div>
 						{@render sheetLink(profileLink)}
 					</nav>
-					<Sheet.Footer class="gap-2.5 border-t border-border/80">
+					<Sheet.Footer class="gap-2.5">
 						<ThemeToggle class={themeClass} />
 						<p class="truncate text-sm text-muted-foreground">{email}</p>
 						<Button variant="outline" size="sm" class="w-full text-sm" onclick={logout}>

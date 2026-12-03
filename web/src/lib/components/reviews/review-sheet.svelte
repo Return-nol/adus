@@ -32,7 +32,7 @@
 </script>
 
 <Sheet.Root bind:open>
-	<Sheet.Content side="right" class="w-full gap-0 sm:max-w-md">
+	<Sheet.Content side="right" class="gap-0">
 		{#if review}
 			{@const meta = statusMeta[review.status]}
 			{@const took = duration(review)}
@@ -154,9 +154,7 @@
 				</section>
 			</div>
 
-			<Sheet.Footer
-				class="flex-row items-center justify-between border-t border-border px-5 py-3.5"
-			>
+			<Sheet.Footer class="flex-row items-center justify-between px-5 py-3.5">
 				{#if prUrl}
 					<a
 						href={prUrl}

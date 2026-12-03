@@ -5,11 +5,16 @@
 	import { session } from '#lib/session.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
 	import RepoName from '#lib/components/repo-name.svelte';
-	import type { Memory, Rule } from '#lib/components/rules/knowledge.js';
+	import {
+		confirmDeleteMemory,
+		confirmDeleteRule,
+		type Memory,
+		type Rule
+	} from '#lib/components/rules/knowledge.js';
 	import LearnedTab from '#lib/components/rules/learned-tab.svelte';
-	import MemoryDialog from '#lib/components/rules/memory-dialog.svelte';
+	import MemorySheet from '#lib/components/rules/memory-sheet.svelte';
 	import MemoryTab from '#lib/components/rules/memory-tab.svelte';
-	import RuleDialog from '#lib/components/rules/rule-dialog.svelte';
+	import RuleSheet from '#lib/components/rules/rule-sheet.svelte';
 	import RulesTab from '#lib/components/rules/rules-tab.svelte';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
@@ -159,12 +164,26 @@
 	</Tabs.Root>
 </Page.Root>
 
-<RuleDialog bind:open={ruleOpen} rule={editRule} {repositoryId} {scopeLabel} onsaved={reload} />
-<MemoryDialog
+<RuleSheet
+	bind:open={ruleOpen}
+	rule={editRule}
+	{repositoryId}
+	{scopeLabel}
+	onsaved={reload}
+	ondelete={(r) => {
+		ruleOpen = false;
+		confirmDeleteRule(r, busy);
+	}}
+/>
+<MemorySheet
 	bind:open={memoryOpen}
 	memory={editMemory}
 	{repositoryId}
 	{scopeLabel}
 	approve={approveMemory}
 	onsaved={reload}
+	ondelete={(m) => {
+		memoryOpen = false;
+		confirmDeleteMemory(m, busy);
+	}}
 />
