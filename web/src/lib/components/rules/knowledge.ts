@@ -99,3 +99,12 @@ export function confirmDeleteMemory(m: Memory, busy: Busy) {
 		run: () => busy.run(m.id, () => api('DELETE', `/memories/${m.id}`))
 	});
 }
+
+/** Shared by the Rules tab and the rule sheet. */
+export function confirmDeleteRule(r: Rule, busy: Busy) {
+	confirm({
+		title: `Delete “${r.title}”?`,
+		text: 'Adus will no longer enforce this rule when it reviews pull requests. This cannot be undone.',
+		run: () => busy.run(r.id, () => api('DELETE', `/rules/${r.id}`))
+	});
+}

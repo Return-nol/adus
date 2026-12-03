@@ -32,7 +32,7 @@
 </script>
 
 <Sheet.Root bind:open>
-	<Sheet.Content side="right" class="w-full gap-0 sm:max-w-md">
+	<Sheet.Content side="right" class="gap-0">
 		{#if review}
 			{@const meta = statusMeta[review.status]}
 			{@const took = duration(review)}

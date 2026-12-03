@@ -9,6 +9,7 @@
 	import * as Sheet from '#lib/components/ui/sheet/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
+	import RiDeleteBinLine from 'remixicon-svelte/icons/delete-bin-line';
 	import RiAddLine from 'remixicon-svelte/icons/add-line';
 	import RiExternalLinkLine from 'remixicon-svelte/icons/external-link-line';
 	import { kindLabel, prLink, sourceLabel, type Memory, type MemoryKind } from './knowledge.js';
@@ -70,9 +71,7 @@
 	const showEnabled = $derived(editing && memory?.status === 'active');
 	const link = $derived(memory ? prLink(memory) : null);
 	const collapsed = $derived(details.filter((d) => !form.show[d.key]));
-	const title = $derived(
-		approve ? 'Edit and Approve Memory' : memory ? 'Edit Memory' : 'Add Memory'
-	);
+	const title = $derived(approve ? 'Edit and Approve' : memory ? 'Edit' : 'Add');
 
 	async function addDetail(key: Detail) {
 		form.show[key] = true;
@@ -149,14 +148,11 @@
 </script>
 
 <Sheet.Root bind:open>
-	<Sheet.Content
-		side="right"
-		class="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[560px]"
-	>
+	<Sheet.Content side="right" class="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-140">
 		<form class="flex min-h-0 flex-1 flex-col" onsubmit={submit}>
 			<Sheet.Header class="shrink-0 border-b border-border/80 px-5 py-4 pr-12">
 				<Sheet.Title class="flex flex-wrap items-center gap-2">
-					{title}
+					{title} Memory
 					<Badge variant="outline" class="max-w-full truncate font-mono font-normal">
 						{scopeLabel}
 					</Badge>
@@ -276,6 +272,7 @@
 							disabled={busy}
 							onclick={() => ondelete(memory)}
 						>
+							<RiDeleteBinLine aria-hidden="true" />
 							Delete
 						</Button>
 					{/if}
