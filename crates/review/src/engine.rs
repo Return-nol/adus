@@ -369,6 +369,12 @@ impl Engine {
                 return std::future::pending().await;
             }
             match reviews::cancel_requested(&self.db, review_id).await {
+                // `run` and this watcher are polled one after the other in the same task, so
+                // `posting` cannot change between this check and the drop of `run`: false means
+                // nothing was posted yet; true means the stop comes too late.
+                Ok(true) if posting.load(Ordering::Relaxed) => {
+                    return std::future::pending().await;
+                }
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(err) => {
