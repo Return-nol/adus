@@ -17,7 +17,7 @@ use std::time::Duration;
 use adus_llm::router::{ChatError, ChatService, UsageContext};
 use adus_llm::{
     AssistantPart, ChatRequest, ChatResponse, Message, ReasoningEffort, ToolCall, ToolDef,
-    ToolResult, UserPart,
+    ToolResult,
 };
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -441,7 +441,7 @@ pub(crate) async fn run_react_loop<S: SubmitSpec>(
             _ if text_only_step => (None, Vec::new()),
             (AgentTools::NoTools, _) => (None, Vec::new()),
             (AgentTools::Full(toolbox), false) => {
-                let mut defs = toolbox.read_only_tool_defs().to_vec();
+                let mut defs = toolbox.read_only_tool_defs();
                 defs.push(submit_def.clone());
                 (Some(toolbox), defs)
             }
@@ -1045,7 +1045,7 @@ async fn answer_call(
 
 fn user_message(text: String) -> Message {
     Message::User {
-        parts: vec![UserPart::Text(text)],
+        parts: adus_llm::user_parts(text),
     }
 }
 
@@ -1130,7 +1130,7 @@ fn message_char_len(message: &Message) -> usize {
     match message {
         Message::User { parts } => parts
             .iter()
-            .map(|UserPart::Text(text)| text.chars().count())
+            .map(|part| part.text().chars().count())
             .sum::<usize>(),
         Message::Assistant { parts } => parts
             .iter()

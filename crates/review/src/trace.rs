@@ -6,7 +6,7 @@
 //! and each tool result (cut to [`RESULT_CHARS`]). Every traced text is secret-redacted; source
 //! code the model read is not, so a trace is a debugging aid, not a production log.
 
-use adus_llm::{ChatResponse, ToolResult};
+use adus_llm::{CACHE_BREAK, ChatResponse, ToolResult};
 
 use crate::agent::TRUNCATED_MARKER;
 use crate::prompt::truncate_with_marker;
@@ -26,10 +26,11 @@ pub(crate) fn prompt(call: Option<&'static str>, system: &str, prompt: &str) {
     if !enabled() {
         return;
     }
+    let prompt = prompt.replace(CACHE_BREAK, "");
     tracing::trace!(
         call,
         system = %redact_secrets(system),
-        prompt = %redact_secrets(prompt),
+        prompt = %redact_secrets(&prompt),
         "agent prompt"
     );
 }

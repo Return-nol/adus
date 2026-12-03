@@ -29,6 +29,7 @@ export type Settings = {
 	max_validate_threads: number;
 	max_learned_per_pr: number;
 	curator_effort: CuratorEffort;
+	requirements_context: boolean;
 };
 
 /** Number inputs bind `null` while empty. */
@@ -49,6 +50,7 @@ export type SettingsForm = {
 	maxValidateThreads: Num;
 	maxLearnedPerPr: Num;
 	curatorEffort: CuratorEffort;
+	requirementsContext: boolean;
 };
 
 export type SettingsErrors = Partial<Record<keyof SettingsForm, string>>;
@@ -147,7 +149,8 @@ export function toForm(s: Settings): SettingsForm {
 		maxThreadReplies: s.max_thread_replies,
 		maxValidateThreads: s.max_validate_threads,
 		maxLearnedPerPr: s.max_learned_per_pr,
-		curatorEffort: s.curator_effort
+		curatorEffort: s.curator_effort,
+		requirementsContext: s.requirements_context
 	};
 }
 
@@ -193,6 +196,7 @@ export function toPayload(form: SettingsForm, saved: Settings) {
 		max_validate_threads: form.maxValidateThreads,
 		max_learned_per_pr: form.maxLearnedPerPr,
 		curator_effort: form.curatorEffort,
+		requirements_context: form.requirementsContext,
 		// Omitted unless edited, so saving other settings never pins the defaults.
 		...(ignoreChanged(form, saved) ? { ignore_paths: lines(form.ignoreText) } : {}),
 		ignored_title_keywords: form.keywords

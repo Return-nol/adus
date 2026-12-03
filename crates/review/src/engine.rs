@@ -30,7 +30,9 @@ use adus_llm::ReasoningEffort;
 use adus_llm::router::{ChatError, ChatService, UsageContext};
 use adus_plugins::catalog::PluginId;
 use adus_plugins::registry::PluginRegistry;
+use futures::future::{self, Either};
 use sqlx::PgPool;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -51,6 +53,7 @@ use crate::prompt::{
 };
 use crate::redact::{REDACTED, contains_secret, redact_secrets};
 use crate::repo_instructions::load_repo_instructions;
+use crate::requirements::{self, LoadInput, Requirements};
 use crate::rules_evidence::RuleEvidenceContext;
 use crate::rules_judge::{ShardedRulesOutput, run_sharded_rules};
 use crate::severity::{classify_severity, fill_unclassified};
@@ -198,6 +201,8 @@ struct Stages<'a> {
     /// Input tokens this run may send (`settings.max_review_input_tokens`), shared by every
     /// Finder, Sharded Rules, Verifier and post-verify call.
     token_budget: Arc<TokenBudget>,
+    /// `settings.requirements_context`: load the PR's linked requirements for the Verifier.
+    requirements_context: bool,
 }
 
 impl<'a> Stages<'a> {
@@ -528,6 +533,7 @@ impl Engine {
                 token_budget: Arc::new(TokenBudget::new(
                     u64::try_from(settings.max_review_input_tokens).unwrap_or(0),
                 )),
+                requirements_context: settings.requirements_context,
             };
             let mut warnings: Vec<String> = Vec::new();
             let finish = async {
@@ -759,10 +765,10 @@ impl Engine {
         }
     }
 
-    /// Clone, Finder (with the Sharded Rules next to it when the clone has tools and a rule is
-    /// enabled), Verifier and the post-verify funnel for `targets`. Returns the findings to
-    /// post; files of a batch no Finder agent reviewed go to `skipped`, and every degradation
-    /// adds a note to `warnings`.
+    /// [`Engine::review_stages`] with the requirements stage beside it: the stage starts first
+    /// and runs concurrently with the clone and the Finder, bounded by the Finder deadline; the
+    /// Verifier waits for its result. A requirement that is late or fails is left out (the
+    /// stage never fails the review), and the stage is dropped once the review is done.
     async fn review_targets(
         &self,
         s: &Stages<'_>,
@@ -771,6 +777,57 @@ impl Engine {
         manifest: &str,
         skipped: &mut Vec<(String, SkipReason)>,
         warnings: &mut Vec<String>,
+    ) -> Result<ReviewOutput, EngineError> {
+        let (sender, receiver) = oneshot::channel();
+        let changed_paths = files.iter().map(|file| file.path.clone()).collect();
+        let load = async {
+            let loaded = if s.requirements_context {
+                let load = requirements::load(LoadInput {
+                    db: &self.db,
+                    connection_id: s.conn.id,
+                    git: s.git,
+                    repo: s.repo_ref,
+                    pr: s.pr,
+                    changed_paths,
+                    llm: s.fast_llm(self.chat.as_ref()),
+                });
+                tokio::time::timeout_at(s.deadlines.finder, load)
+                    .await
+                    .unwrap_or_else(|_elapsed| {
+                        tracing::warn!(
+                            "requirements not loaded by the finder deadline; verifying without them"
+                        );
+                        None
+                    })
+            } else {
+                None
+            };
+            // The review may already be done without the Verifier; then nobody listens.
+            let _ = sender.send(loaded.map(Arc::new));
+        };
+        let review = self.review_stages(s, files, allowed, manifest, skipped, warnings, receiver);
+        // `load` first, so its fetch starts before the clone.
+        match future::select(std::pin::pin!(load), std::pin::pin!(review)).await {
+            Either::Left(((), review)) => review.await,
+            Either::Right((output, _load)) => output,
+        }
+    }
+
+    /// Clone, Finder (with the Sharded Rules next to it when the clone has tools and a rule is
+    /// enabled), Verifier and the post-verify funnel for `targets`. Returns the findings to
+    /// post; files of a batch no Finder agent reviewed go to `skipped`, and every degradation
+    /// adds a note to `warnings`. The Verifier gets the requirements `requirements` delivers
+    /// (none when it is closed).
+    #[allow(clippy::too_many_arguments)]
+    async fn review_stages(
+        &self,
+        s: &Stages<'_>,
+        files: Vec<FileDiff>,
+        allowed: HashMap<String, CommentableRange>,
+        manifest: &str,
+        skipped: &mut Vec<(String, SkipReason)>,
+        warnings: &mut Vec<String>,
+        requirements: oneshot::Receiver<Option<Arc<Requirements>>>,
     ) -> Result<ReviewOutput, EngineError> {
         let mode = s.mode;
 
@@ -895,6 +952,12 @@ impl Engine {
             let mut report = if candidates.is_empty() {
                 VerificationReport::default()
             } else {
+                let requirements = requirements.await.ok().flatten();
+                // Only the Verifier searches the requirements; the Finder kept the plain tools.
+                let requirements_toolbox = requirements
+                    .as_ref()
+                    .zip(verifier_toolbox)
+                    .map(|(req, toolbox)| toolbox.with_requirements(Arc::clone(req)));
                 verify_candidates(
                     s.primary_llm(self.chat.as_ref()),
                     VerifyInput {
@@ -906,6 +969,8 @@ impl Engine {
                         memories: s.memories,
                         repo_instructions: repo_instructions.as_deref(),
                         toolbox: verifier_toolbox,
+                        requirements: requirements.as_deref(),
+                        requirements_toolbox: requirements_toolbox.as_ref(),
                         deadline: s.deadlines.verifier,
                     },
                 )

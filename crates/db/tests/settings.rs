@@ -37,6 +37,7 @@ async fn settings_defaults_and_round_trip(pool: PgPool) {
         max_validate_threads: 3,
         max_learned_per_pr: 1,
         curator_effort: "high".into(),
+        requirements_context: true,
     };
     let saved = settings::update(&pool, &updated).await.unwrap();
     assert_eq!(saved, updated);

@@ -29,12 +29,14 @@ pub struct Settings {
     pub max_learned_per_pr: i32,
     /// Reasoning effort of the learning curator: `low`, `medium` or `high`.
     pub curator_effort: String,
+    /// Feed linked work items / issues / PRD files to the review as requirements context.
+    pub requirements_context: bool,
 }
 
 const COLUMNS: &str = "default_provider_id, max_files_per_review, \
      max_patch_lines_per_file, ignore_paths, ignored_title_keywords, review_mode, \
      small_pr_max_lines, max_review_input_tokens, max_thread_replies, max_validate_threads, \
-     max_learned_per_pr, curator_effort";
+     max_learned_per_pr, curator_effort, requirements_context";
 
 pub async fn get(pool: &PgPool) -> Result<Settings> {
     sqlx::query_as(&format!("SELECT {COLUMNS} FROM settings WHERE id = 1"))
@@ -49,7 +51,7 @@ pub async fn update(pool: &PgPool, new: &Settings) -> Result<Settings> {
          max_files_per_review = $2, max_patch_lines_per_file = $3, \
          ignore_paths = $4, ignored_title_keywords = $5, review_mode = $6, small_pr_max_lines = $7, \
          max_review_input_tokens = $8, max_thread_replies = $9, max_validate_threads = $10, \
-         max_learned_per_pr = $11, curator_effort = $12 WHERE id = 1 \
+         max_learned_per_pr = $11, curator_effort = $12, requirements_context = $13 WHERE id = 1 \
          RETURNING {COLUMNS}"
     ))
     .bind(new.default_provider_id)
@@ -64,6 +66,7 @@ pub async fn update(pool: &PgPool, new: &Settings) -> Result<Settings> {
     .bind(new.max_validate_threads)
     .bind(new.max_learned_per_pr)
     .bind(&new.curator_effort)
+    .bind(new.requirements_context)
     .fetch_one(pool)
     .await
 }

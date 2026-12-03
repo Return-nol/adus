@@ -102,6 +102,7 @@ async fn settings_defaults_include_limits_review_mode_and_ignore_paths(pool: PgP
     assert_eq!(now["max_validate_threads"], 30);
     assert_eq!(now["max_learned_per_pr"], 10);
     assert_eq!(now["curator_effort"], "medium");
+    assert_eq!(now["requirements_context"], true);
     assert_eq!(now["review_mode"], "generalist");
     assert_eq!(now["ignore_paths_is_default"], true);
     assert!(now["ignore_paths"].as_array().unwrap().len() > 1000);
@@ -121,7 +122,8 @@ async fn update_settings_persists_fields_and_omitting_optional_fields_keeps_exis
             "small_pr_max_lines": 120,
             "max_review_input_tokens": 123_456,
             "ignore_paths": ["dist/**"],
-            "ignored_title_keywords": ["WIP"]
+            "ignored_title_keywords": ["WIP"],
+            "requirements_context": false
         }),
     )
     .await;
@@ -129,12 +131,14 @@ async fn update_settings_persists_fields_and_omitting_optional_fields_keeps_exis
     assert_eq!(reply.body["review_mode"], "specialists");
     assert_eq!(reply.body["small_pr_max_lines"], 120);
     assert_eq!(reply.body["max_review_input_tokens"], 123_456);
+    assert_eq!(reply.body["requirements_context"], false);
 
     // Omitting optional fields keeps every existing value intact.
     let kept = put_settings(&app, &admin, json!({ "max_files_per_review": 60 })).await;
     assert_eq!(kept.status, StatusCode::OK);
     assert_eq!(kept.body["max_files_per_review"], 60);
     assert_eq!(kept.body["review_mode"], "specialists");
+    assert_eq!(kept.body["requirements_context"], false);
     assert_eq!(kept.body["small_pr_max_lines"], 120);
     assert_eq!(kept.body["max_review_input_tokens"], 123_456);
     assert_eq!(kept.body["ignore_paths"], json!(["dist/**"]));

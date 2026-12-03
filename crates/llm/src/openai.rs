@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::types::{
     AssistantPart, ChatRequest, ChatResponse, LlmClient, LlmError, Message, ReasoningEffort,
-    StopReason, ToolCall, UserPart, chat_with_effort_fallback, decode, format_provider_message,
-    key_header, non_empty, normalize_model_ids, request_timeout, send,
+    StopReason, ToolCall, chat_with_effort_fallback, decode, format_provider_message, key_header,
+    non_empty, normalize_model_ids, plain_user_texts, request_timeout, send,
 };
 
 pub struct OpenAiClient {
@@ -301,7 +301,7 @@ fn wire_messages(req: &ChatRequest) -> Vec<Value> {
     for message in &req.messages {
         match message {
             Message::User { parts } => {
-                let text: Vec<&str> = parts.iter().map(|UserPart::Text(t)| t.as_str()).collect();
+                let text = plain_user_texts(parts);
                 out.push(json!({"role": "user", "content": text.join("\n\n")}));
             }
             Message::Assistant { parts } => out.push(assistant_message(parts)),
@@ -468,5 +468,15 @@ mod tests {
         assert_eq!(sent[1]["reasoning"]["effort"], "high");
         assert!(sent[1].get("provider").is_none());
         assert!(sent.iter().all(|b| b.get("reasoning_effort").is_none()));
+    }
+
+    #[test]
+    fn openai_and_gemini_join_cached_text_plainly() {
+        let req = ChatRequest::text("m", "s", format!("A{}B", crate::CACHE_BREAK), 10);
+        assert_eq!(wire_messages(&req)[1]["content"], "AB");
+        assert_eq!(
+            crate::gemini::wire_contents(&req.messages),
+            vec![json!({"role": "user", "parts": [{"text": "AB"}]})]
+        );
     }
 }

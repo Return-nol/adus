@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::types::{
     AssistantPart, ChatRequest, ChatResponse, LlmClient, LlmError, Message, ReasoningEffort,
-    StopReason, ToolCall, UserPart, chat_with_effort_fallback, decode, key_header, non_empty,
-    normalize_model_ids, request_timeout, send,
+    StopReason, ToolCall, chat_with_effort_fallback, decode, key_header, non_empty,
+    normalize_model_ids, plain_user_texts, request_timeout, send,
 };
 
 pub struct GeminiClient {
@@ -250,15 +250,15 @@ impl LlmClient for GeminiClient {
 
 /// Conversation as Gemini `contents`. Tool results travel in a `user` turn, and adjacent turns
 /// with the same role are merged into one, `functionResponse` parts first, then the text.
-fn wire_contents(messages: &[Message]) -> Vec<Value> {
+pub(crate) fn wire_contents(messages: &[Message]) -> Vec<Value> {
     let mut out: Vec<(&str, Vec<Value>)> = Vec::new();
     for message in messages {
         let (role, parts) = match message {
             Message::User { parts } => (
                 "user",
-                parts
-                    .iter()
-                    .map(|UserPart::Text(t)| json!({"text": t}))
+                plain_user_texts(parts)
+                    .into_iter()
+                    .map(|t| json!({"text": t}))
                     .collect(),
             ),
             Message::Assistant { parts } => ("model", model_parts(parts)),

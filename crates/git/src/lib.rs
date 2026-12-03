@@ -1,6 +1,7 @@
 pub mod azure;
 pub mod diff;
 pub mod github;
+pub mod text;
 pub mod types;
 
 use std::sync::Arc;
@@ -10,9 +11,11 @@ use async_trait::async_trait;
 pub use adus_core::types::{ConnectionKind, normalize_path};
 pub use azure::AzureProvider;
 pub use github::GithubProvider;
+pub use text::{decode_entities, extract_urls, html_to_text};
 pub use types::{
     CloneSpec, FileDiff, FileStatus, GitError, InlineComment, PatOwner, PostedComment, PrThread,
-    PrThreadComment, PullRequest, RemoteRepo, RepoRef, ThreadRef, ThreadStatus,
+    PrThreadComment, PullRequest, RemoteRepo, RepoRef, RequirementDoc, RequirementKind,
+    RequirementSet, RequirementStory, ThreadRef, ThreadStatus,
 };
 
 #[async_trait]
@@ -89,6 +92,16 @@ pub trait GitProvider: Send + Sync {
         repo: &RepoRef,
         pr_number: i64,
     ) -> Result<Vec<PrThread>, GitError>;
+    /// Work items / issues linked to the PR, their parent stories and linked PRD files. Default:
+    /// none (providers override).
+    async fn pr_requirements(
+        &self,
+        _repo: &RepoRef,
+        _pr: &PullRequest,
+        _changed_paths: &[String],
+    ) -> Result<RequirementSet, GitError> {
+        Ok(RequirementSet::default())
+    }
     /// How to shallow-fetch the PR head with `git`. `None` when the provider cannot build one
     /// (the review then falls back to diff-only).
     fn clone_spec(&self, _repo: &RepoRef, _pr: &PullRequest) -> Option<CloneSpec> {

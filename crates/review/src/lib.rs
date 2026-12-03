@@ -13,6 +13,7 @@ mod parse;
 mod prompt;
 mod redact;
 mod repo_instructions;
+mod requirements;
 mod rules_evidence;
 mod rules_judge;
 mod severity;

@@ -1,6 +1,6 @@
 use adus_git::{
     FileStatus, GitError, GitProvider, GithubProvider, InlineComment, PostedComment, PullRequest,
-    RepoRef, ThreadRef, ThreadStatus,
+    RepoRef, RequirementKind, ThreadRef, ThreadStatus,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{
@@ -1065,4 +1065,212 @@ async fn get_thread_collects_replies_and_resolution() {
     assert_eq!(thread.line, Some(12));
     let ids: Vec<&str> = thread.comments.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["101", "103"], "the unrelated thread 102 is left out");
+}
+
+fn acme_app() -> RepoRef {
+    RepoRef {
+        external_id: "9".into(),
+        owner: "acme".into(),
+        project: None,
+        name: "app".into(),
+    }
+}
+
+fn issue(number: i64, title: &str, body: &str, parent: Option<Value>) -> Value {
+    json!({
+        "number": number,
+        "title": title,
+        "body": body,
+        "url": format!("https://github.com/acme/app/issues/{number}"),
+        "repository": { "nameWithOwner": "acme/app" },
+        "parent": parent,
+    })
+}
+
+fn closing_issues(nodes: Vec<Value>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "data": { "repository": { "pullRequest": {
+        "closingIssuesReferences": { "nodes": nodes }
+    } } } }))
+}
+
+#[tokio::test]
+async fn github_pr_requirements_follows_issue_to_parent_and_prd() {
+    let server = MockServer::start().await;
+    let parent_body = "Story.\nSee https://github.com/acme/docs/blob/main/prd/refund.md and \
+        [the same](https://github.com/acme/docs/blob/main/prd/refund.md#L3), plus \
+        https://github.com/ACME/app/blob/main/docs/PRD%20v2.md";
+    let parent = issue(2, "Refunds", parent_body, None);
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(header("authorization", "Bearer ghp_secret"))
+        .and(body_string_contains("closingIssuesReferences(first: 10)"))
+        .and(body_partial_json(json!({
+            "variables": { "owner": "acme", "name": "app", "number": 7 }
+        })))
+        .respond_with(closing_issues(vec![issue(
+            5,
+            "Refund API",
+            "Task body",
+            Some(parent),
+        )]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let prd = "# Refund PRD\nRefunds within 7 days.\n";
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/docs/contents/prd/refund.md"))
+        .and(query_param("ref", "main"))
+        .and(header("accept", "application/vnd.github.raw"))
+        .and(header("authorization", "Bearer ghp_secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(prd))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Changed in this PR, so read at the PR head; the path segment with a space is encoded.
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/app/contents/docs/PRD%20v2.md"))
+        .and(query_param("ref", "headsha"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("v2"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &["docs/PRD v2.md".into()])
+        .await
+        .unwrap();
+    assert_eq!(set.linked.len(), 1);
+    assert_eq!(set.linked[0].kind, RequirementKind::Issue);
+    assert_eq!(set.linked[0].text, "Refund API\n\nTask body");
+    assert_eq!(set.stories.len(), 1);
+    let story = &set.stories[0];
+    assert_eq!(story.key, "github:acme/app#2");
+    assert_eq!(story.doc.text, format!("Refunds\n\n{parent_body}"));
+    assert_eq!(
+        story.doc.url.as_deref(),
+        Some("https://github.com/acme/app/issues/2")
+    );
+    let files: Vec<(&str, &str)> = story
+        .files
+        .iter()
+        .map(|f| (f.title.as_str(), f.text.as_str()))
+        .collect();
+    assert_eq!(files, [("prd/refund.md", prd), ("docs/PRD v2.md", "v2")]);
+    assert_eq!(story.files[0].kind, RequirementKind::File);
+}
+
+#[tokio::test]
+async fn github_requirement_links_stay_on_owner() {
+    let server = MockServer::start().await;
+    let body = "https://github.com/other/docs/blob/main/x.md \
+        https://evil.example/acme/docs/blob/main/x.md";
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(closing_issues(vec![issue(5, "Story", body, None)]))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("leak"))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &[])
+        .await
+        .unwrap();
+    assert_eq!(set.stories.len(), 1);
+    assert!(set.stories[0].files.is_empty());
+}
+
+#[tokio::test]
+async fn github_requirements_retry_without_parent_on_old_ghes() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("parent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{ "message": "Field 'parent' doesn't exist on type 'Issue'" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(closing_issues(vec![issue(5, "Story", "Body", None)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &[])
+        .await
+        .unwrap();
+    assert!(set.linked.is_empty());
+    let keys: Vec<&str> = set.stories.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["github:acme/app#5"]);
+    assert_eq!(set.stories[0].doc.text, "Story\n\nBody");
+}
+
+#[tokio::test]
+async fn github_requirements_skip_inaccessible_parent() {
+    let server = MockServer::start().await;
+    let parent = issue(
+        2,
+        "Refunds",
+        "https://github.com/acme/docs/blob/main/prd/refund.md",
+        None,
+    );
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "repository": { "pullRequest": { "closingIssuesReferences": { "nodes": [
+                issue(5, "Task A", "A", None),
+                issue(6, "Task B", "B", Some(parent)),
+            ] } } } },
+            "errors": [{
+                "type": "FORBIDDEN",
+                "message": "Resource not accessible by personal access token",
+                "path": ["repository", "pullRequest", "closingIssuesReferences", "nodes", 0, "parent"]
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/docs/contents/prd/refund.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("prd"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let set = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &[])
+        .await
+        .unwrap();
+    let keys: Vec<&str> = set.stories.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["github:acme/app#5", "github:acme/app#2"]);
+    assert_eq!(set.stories[1].files[0].text, "prd");
+    let linked: Vec<&str> = set.linked.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(linked, ["Task B"]);
+}
+
+#[tokio::test]
+async fn github_requirements_forbidden_without_data_is_err() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": null,
+            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = provider(&server)
+        .pr_requirements(&acme_app(), &pr(), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(err, GitError::Status(403));
 }
