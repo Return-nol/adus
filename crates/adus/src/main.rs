@@ -13,7 +13,9 @@ use adus_plugins::{
     registry::{PluginRegistry, RegistryConfig, Trigger as PluginTrigger},
 };
 use adus_queue::Queue;
-use adus_review::engine::{Engine, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT};
+use adus_review::engine::{
+    CANCEL_POLL, Engine, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT,
+};
 use adus_review::workspace::{GitCliCloner, cleanup_orphaned_workspaces};
 use adus_server::{
     AppState,
@@ -206,6 +208,7 @@ async fn serve(args: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         review_timeout: REVIEW_TIMEOUT,
         specialists_review_timeout: SPECIALISTS_REVIEW_TIMEOUT,
         validate_timeout: VALIDATE_TIMEOUT,
+        cancel_poll: CANCEL_POLL,
         plugins: state.plugins.clone(),
     });
 

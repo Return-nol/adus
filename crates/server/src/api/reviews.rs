@@ -1,6 +1,11 @@
 use adus_core::{job::Trigger, types::ConnectionKind};
-use adus_db::reviews::{self, HistoryFilter, HistoryRow, ReviewStatus};
-use axum::{Json, Router, extract::State, routing::get};
+use adus_db::reviews::{self, CancelRequest, HistoryFilter, HistoryRow, ReviewStatus};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+};
 use chrono::{DateTime, Utc};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -8,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::CurrentUser,
-    error::{ApiError, ApiQuery},
+    error::{ApiError, ApiPath, ApiQuery},
     state::AppState,
 };
 
@@ -16,7 +21,9 @@ const DEFAULT_PER_PAGE: i64 = 20;
 const MAX_PER_PAGE: i64 = 100;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/reviews", get(list))
+    Router::new()
+        .route("/reviews", get(list))
+        .route("/reviews/{id}/cancel", post(cancel))
 }
 
 #[derive(Deserialize)]
@@ -61,6 +68,10 @@ struct ReviewJson {
     output_tokens: i64,
     started_at: Option<DateTime<Utc>>,
     finished_at: Option<DateTime<Utc>>,
+    /// Ada permintaan berhenti (review masih jalan atau sudah `cancelled`).
+    cancel_requested: bool,
+    /// Email user yang menekan Stop.
+    cancelled_by: Option<String>,
 }
 
 impl From<HistoryRow> for ReviewJson {
@@ -84,6 +95,8 @@ impl From<HistoryRow> for ReviewJson {
             output_tokens: r.output_tokens,
             started_at: r.started_at,
             finished_at: r.finished_at,
+            cancel_requested: r.cancel_requested,
+            cancelled_by: r.cancelled_by,
         }
     }
 }
@@ -139,4 +152,20 @@ async fn list(
         total,
         skipped,
     }))
+}
+
+/// Minta review `queued`/`running` berhenti; engine yang menghentikannya.
+async fn cancel(
+    CurrentUser(user): CurrentUser,
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    match reviews::request_cancel(&state.db, id, user.id).await? {
+        CancelRequest::Requested => Ok(StatusCode::NO_CONTENT),
+        CancelRequest::NotRunning => Err(ApiError::conflict(
+            "review_not_running",
+            "the review is not queued or running",
+        )),
+        CancelRequest::NotFound => Err(ApiError::not_found()),
+    }
 }

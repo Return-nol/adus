@@ -54,7 +54,8 @@ flowchart LR
     API --> RD
     WH -->|"SET NX dedup + XADD adus:jobs"| RD
     Sched -->|"ZRANGEBYSCORE -> XADD"| RD
-    Sched -->|"fail_stale older than 35m"| PG
+    Sched -->|"fail_stale older than 35m (failed, or cancelled after a Stop)"| PG
+    API -->|"POST reviews/id/cancel: cancel_requested_at"| PG
     Doctor -->|"DB, Redis heartbeats, PAT + webhook checks"| PG
     API -->|"GET admin/doctor reads cache"| Doctor
     Worker -->|"XREADGROUP + XAUTOCLAIM"| RD
@@ -62,7 +63,7 @@ flowchart LR
     Worker --> Engine
     Engine -->|"Shallow clone + RAII Drop"| Clones
     Engine -->|"Fetch PR, diffs, threads, post review"| GitHosts
-    Engine -->|"Read rules/memories, record reviews"| PG
+    Engine -->|"Read rules/memories, record reviews, poll for a Stop every 2s"| PG
     Engine -->|"agent::run_react_loop / chat_single_turn"| LlmRouter
     LlmRouter -->|"Key selection + usage logging"| PG
     LlmRouter -->|"Model list cache (HMAC key)"| RD
@@ -87,7 +88,7 @@ Dependencies across the Rust workspace are strictly acyclic:
 
 ```text
 crates/core     Config, AES-256-GCM Cipher, default ignore globs, shared domain types (ReviewMode, Job, normalize_path)
-crates/db       sqlx Postgres pool + embedded migrations (0001..0012); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
+crates/db       sqlx Postgres pool + embedded migrations (0001..0013); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
 crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utilities (commentable_lines, commentable_hunks, unified_patch), GitHub & Azure clients
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
@@ -166,6 +167,7 @@ All internal review dispatch (specialists, tools, parsers) uses closed enums and
    - `Ok(())` -> `XACK`.
    - `EngineError::Retryable` -> while `attempt < MAX_ATTEMPTS (5)`, scheduled into `{prefix}:delayed` with `max(retry_after, backoff(attempt))`, then promoted back to `{prefix}:jobs` every 1 s by `run_scheduler`. For `review_pr`, the engine deletes its `reviews` row on `Retryable` so the retry starts clean; if all 5 attempts fail, `JobRunner::gave_up` inserts a `failed` row.
    - `EngineError::Fatal` -> moved immediately to `{prefix}:jobs:dead`; for `review_pr`, `reviews` row is marked `failed`.
+   - **Stop:** `POST /api/v1/reviews/{id}/cancel` only sets `reviews.cancel_requested_at` (and `cancelled_by`) on a `queued`/`running` row; web and worker may be separate processes, the shared DB is the signal. `Engine::review_pr` races the backstop-timed `run` against `wait_for_stop`, which polls that column every `CANCEL_POLL` (2 s). On a stop it drops `run` (clone deleted, index tasks aborted, as on a timeout), finishes the row `cancelled` with 0 comments and returns `Ok`, so the worker `XACK`s the delivery: no retry, no dead letter, no `failed` row, no review posted. Just before `post_review`, `run` sets a `posting` flag; a stop requested after that is ignored and the review ends `done`, or takes the usual error path if posting then fails. A stop requested before posting began also wins over an error from `run`: the row ends `cancelled` instead of being deleted for a retry or marked `failed`. `fail_stale` records `cancelled` (not `failed`) for a stale row whose stop was requested, covering a worker that died after the request.
 
 ### Compile-Time Timeout Hierarchy
 

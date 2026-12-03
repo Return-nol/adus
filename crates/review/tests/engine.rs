@@ -1604,6 +1604,125 @@ async fn slow_review_times_out_and_is_marked_failed(pool: PgPool) {
     assert!(row.finished_at.is_some());
 }
 
+/// Polls the newest review row every 20 ms until `ready` accepts it, then asks for a stop.
+async fn request_stop_when(pool: &PgPool, ready: impl Fn(&Review) -> bool) -> Uuid {
+    let user = adus_db::users::insert(pool, "stop@x.io", "h", adus_db::users::Role::User, None)
+        .await
+        .unwrap();
+    loop {
+        if let Some(row) = reviews::list(pool, None, 1, 1).await.unwrap().first()
+            && ready(row)
+        {
+            reviews::request_cancel(pool, row.id, user.id)
+                .await
+                .unwrap();
+            return row.id;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn stop_request_cancels_a_running_review(pool: PgPool) {
+    let mut s = setup_files(&pool, vec![file("src/a.rs", PATCH_234)]).await;
+    s.git.state().pr_diff_delay = Duration::from_secs(30);
+    s.engine.cancel_poll = Duration::from_millis(50);
+
+    let (result, stopped) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            s.engine
+                .review_pr(s.repository_id, 7, Trigger::Opened, None),
+            request_stop_when(&pool, |r| r.status == ReviewStatus::Running),
+        )
+    })
+    .await
+    .expect("the stop ends the review long before the 30 s fetch");
+
+    assert_eq!(result.unwrap(), Some(stopped));
+    let row = review(&pool, stopped).await;
+    assert_eq!(row.status, ReviewStatus::Cancelled);
+    assert_eq!(row.comments_posted, 0);
+    assert!(row.finished_at.is_some());
+    assert_eq!(row.error, None);
+    assert!(s.git.state().reviews.is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn stop_request_after_posting_started_is_ignored(pool: PgPool) {
+    let mut s = setup_files(&pool, vec![file("src/a.rs", PATCH_234)]).await;
+    s.chat.push(Ok(
+        &json!([finding_json("src/a.rs", 3, "critical", "Bug")]).to_string()
+    ));
+    s.git.state().post_review_delay = Duration::from_secs(1);
+    s.engine.cancel_poll = Duration::from_millis(50);
+
+    let (result, id) = tokio::join!(
+        s.engine
+            .review_pr(s.repository_id, 7, Trigger::Opened, None),
+        request_stop_when(&pool, |_| s.git.state().post_started),
+    );
+
+    assert_eq!(result.unwrap(), Some(id));
+    assert_eq!(review(&pool, id).await.status, ReviewStatus::Done);
+    assert_eq!(s.git.state().reviews.len(), 1);
+}
+
+/// Threads may already be on the PR once posting began, so a failing post is `failed`, not
+/// `cancelled`, even though a stop was requested meanwhile.
+#[sqlx::test(migrations = "../../migrations")]
+async fn stop_request_after_posting_started_does_not_win_over_a_post_failure(pool: PgPool) {
+    let mut s = setup_files(&pool, vec![file("src/a.rs", PATCH_234)]).await;
+    s.chat.push(Ok(
+        &json!([finding_json("src/a.rs", 3, "critical", "Bug")]).to_string()
+    ));
+    {
+        let mut git = s.git.state();
+        git.post_review_delay = Duration::from_secs(1);
+        git.post_error = Some(GitError::Status(422));
+    }
+    s.engine.cancel_poll = Duration::from_millis(50);
+
+    let (result, id) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            s.engine
+                .review_pr(s.repository_id, 7, Trigger::Opened, None),
+            request_stop_when(&pool, |_| s.git.state().post_started),
+        )
+    })
+    .await
+    .expect("the post failure ends the review");
+
+    assert!(matches!(result, Err(EngineError::Fatal(_))), "{result:?}");
+    let row = review(&pool, id).await;
+    assert_eq!(row.status, ReviewStatus::Failed);
+    assert!(row.error.is_some());
+}
+
+/// The watcher never ticks again after its first tick, so only the failure path can see the
+/// stop: it wins over the retryable error, which would delete the row.
+#[sqlx::test(migrations = "../../migrations")]
+async fn stop_request_wins_over_a_retryable_failure(pool: PgPool) {
+    let mut s = setup_files(&pool, vec![file("src/a.rs", PATCH_234)]).await;
+    {
+        let mut git = s.git.state();
+        git.get_pr_delay = Duration::from_millis(500);
+        git.get_pr_error = Some(GitError::Http("reset".into()));
+    }
+    s.engine.cancel_poll = Duration::from_secs(60);
+    let started = Instant::now();
+
+    // Late enough for the watcher's immediate first tick to be over, early enough for the fetch.
+    let (result, id) = tokio::join!(
+        s.engine
+            .review_pr(s.repository_id, 7, Trigger::Opened, None),
+        request_stop_when(&pool, |r| r.status == ReviewStatus::Queued
+            && started.elapsed() > Duration::from_millis(150)),
+    );
+
+    assert_eq!(result.unwrap(), Some(id));
+    assert_eq!(review(&pool, id).await.status, ReviewStatus::Cancelled);
+}
+
 async fn set_ignore(pool: &PgPool, paths: Option<&[&str]>, keywords: &[&str]) {
     update_settings(pool, |st| {
         st.ignore_paths = paths.map(|p| p.iter().map(|s| s.to_string()).collect());

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { invalidate } from '$app/navigation';
-	import { PAGE_DATA, reload } from '#lib/api.js';
+	import { api, PAGE_DATA, reload } from '#lib/api.js';
+	import { Busy } from '#lib/busy.svelte.js';
+	import { confirm } from '#lib/confirm.svelte.js';
 	import { loading } from '#lib/loading.svelte.js';
 	import * as Page from '#lib/components/page/index.js';
 	import RepoName from '#lib/components/repo-name.svelte';
@@ -28,6 +30,7 @@
 	import { cn, safeHttpUrl } from '#lib/utils.js';
 	import RiExternalLinkLine from 'remixicon-svelte/icons/external-link-line';
 	import RiRefreshLine from 'remixicon-svelte/icons/refresh-line';
+	import RiStopCircleLine from 'remixicon-svelte/icons/stop-circle-line';
 	import { setParams } from '#lib/params.js';
 	import type { PageProps } from './$types';
 
@@ -46,6 +49,7 @@
 	const statusFilter = $derived<ReviewStatus | typeof ALL>(data.filters.status ?? ALL);
 	const hideSkipped = $derived(data.filters.hideSkipped);
 	const page = $derived(data.filters.page);
+	const busy = new Busy();
 	let selected = $state.raw<Review | null>(null);
 	let sheetOpen = $state(false);
 
@@ -69,6 +73,14 @@
 	function resetFilters() {
 		setFilter({ repo: null, status: null, hide_skipped: null });
 	}
+
+	const stop = (r: Review) =>
+		confirm({
+			title: 'Stop this review?',
+			text: 'No review will be posted on the pull request.',
+			action: 'Stop review',
+			run: () => busy.run(r.id, () => api('POST', `/reviews/${r.id}/cancel`))
+		});
 
 	function openDetails(r: Review) {
 		selected = r;
@@ -235,6 +247,17 @@
 								>
 									{note}
 								</span>
+							{/if}
+							{#if (r.status === 'queued' || r.status === 'running') && !r.cancel_requested}
+								<Button
+									variant="ghost"
+									size="sm"
+									aria-label={`Stop review: ${r.repository.name} #${r.pr_number}`}
+									disabled={busy.has(r.id)}
+									onclick={() => stop(r)}
+								>
+									<RiStopCircleLine /> Stop
+								</Button>
 							{/if}
 						</Rows.Cell>
 						<Rows.Cell label="Comments" class="@4xl:justify-end">
