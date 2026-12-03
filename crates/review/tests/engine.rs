@@ -1667,6 +1667,37 @@ async fn stop_request_after_posting_started_is_ignored(pool: PgPool) {
     assert_eq!(s.git.state().reviews.len(), 1);
 }
 
+/// Threads may already be on the PR once posting began, so a failing post is `failed`, not
+/// `cancelled`, even though a stop was requested meanwhile.
+#[sqlx::test(migrations = "../../migrations")]
+async fn stop_request_after_posting_started_does_not_win_over_a_post_failure(pool: PgPool) {
+    let mut s = setup_files(&pool, vec![file("src/a.rs", PATCH_234)]).await;
+    s.chat.push(Ok(
+        &json!([finding_json("src/a.rs", 3, "critical", "Bug")]).to_string()
+    ));
+    {
+        let mut git = s.git.state();
+        git.post_review_delay = Duration::from_secs(1);
+        git.post_error = Some(GitError::Status(422));
+    }
+    s.engine.cancel_poll = Duration::from_millis(50);
+
+    let (result, id) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            s.engine
+                .review_pr(s.repository_id, 7, Trigger::Opened, None),
+            request_stop_when(&pool, |_| s.git.state().post_started),
+        )
+    })
+    .await
+    .expect("the post failure ends the review");
+
+    assert!(matches!(result, Err(EngineError::Fatal(_))), "{result:?}");
+    let row = review(&pool, id).await;
+    assert_eq!(row.status, ReviewStatus::Failed);
+    assert!(row.error.is_some());
+}
+
 /// The watcher never ticks again after its first tick, so only the failure path can see the
 /// stop: it wins over the retryable error, which would delete the row.
 #[sqlx::test(migrations = "../../migrations")]

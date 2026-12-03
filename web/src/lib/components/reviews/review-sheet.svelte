@@ -77,7 +77,7 @@
 					<div class="space-y-1 rounded-lg border border-border bg-muted/60 p-3.5">
 						<p class="font-semibold text-foreground">Review stopped</p>
 						<p class="text-muted-foreground">
-							{statusNote(review)}. Nothing was posted on the pull request.
+							{statusNote(review)}. No review was posted on the pull request.
 						</p>
 					</div>
 				{:else if review.status === 'done'}

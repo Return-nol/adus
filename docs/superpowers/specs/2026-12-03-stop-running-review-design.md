@@ -8,7 +8,8 @@ The code follows this design. Only these details differ or were left open; where
 
 - `cancel_requested` in the list API is also `true` for an already `cancelled` row; the web uses it only to hide the Stop button and to show `Stopping…` on `queued`/`running` rows.
 - A row ended by a stop (engine or stale sweep) has `error` left `NULL`.
-- The confirm text reads "Nothing will be posted on the pull request." (the design abbreviates it to "PR").
+- The confirm text reads "No review will be posted on the pull request." (the design abbreviates it to "PR"), and the sheet banner says "No review was posted on the pull request.", not "Nothing": push-validation replies and the no-model comment can be posted before a stop lands.
+- A stop after posting began does not win over a post failure: the row is `failed`, because threads may already be on the PR.
 - The posting flag is an `AtomicBool` passed into `run` (left to the builder); the watcher re-checks it after its DB read.
 
 ## Why
@@ -63,7 +64,7 @@ Someone types `@adudu review` on a very large PR by accident. The review then ru
 - **List API and web:**
   - Each review in `GET /reviews` carries `cancel_requested` (bool) and `cancelled_by` (the user's email, or `null`). Users have no other display name.
   - `ReviewStatus` in `web/src/lib/components/reviews/review.ts` gets `cancelled`, with a neutral tone and the label "Stopped", and `statusNote` says "Stopped by <name>".
-  - Rows that are `queued` or `running` show a **Stop** button. Clicking it does not open the row's sheet, and it opens a short confirm: "Stop this review? Nothing will be posted on the PR."
+  - Rows that are `queued` or `running` show a **Stop** button. Clicking it does not open the row's sheet, and it opens a short confirm: "Stop this review? No review will be posted on the PR."
   - After a `204`, the row shows "Stopping…" until the existing polling shows `cancelled` (or `done` when it was too late).
 - **Docs:** `docs/SPEC.md` (reviews status, API, migration list), and `docs/ARCHITECTURE.md` where the review lifecycle and timeouts are described.
 

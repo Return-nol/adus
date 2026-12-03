@@ -329,11 +329,14 @@ impl Engine {
             }
             Ok(Outcome::Skipped(reason)) => (ReviewStatus::Skipped, 0, Some(reason)),
             Err(err) => {
-                // A stop wins over any failure: it never retries and never writes `failed`.
-                if matches!(
-                    reviews::cancel_requested(&self.db, review_id).await,
-                    Ok(true)
-                ) {
+                // A stop wins over any failure (it never retries and never writes `failed`),
+                // unless posting began: threads may already be on the PR, so the failure stands.
+                if !posting.load(Ordering::Relaxed)
+                    && matches!(
+                        reviews::cancel_requested(&self.db, review_id).await,
+                        Ok(true)
+                    )
+                {
                     return Ok(self.record_stopped(review_id).await);
                 }
                 let recorded = match &err {

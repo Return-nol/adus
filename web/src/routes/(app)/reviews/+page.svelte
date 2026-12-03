@@ -77,7 +77,7 @@
 	const stop = (r: Review) =>
 		confirm({
 			title: 'Stop this review?',
-			text: 'Nothing will be posted on the pull request.',
+			text: 'No review will be posted on the pull request.',
 			action: 'Stop review',
 			run: () => busy.run(r.id, () => api('POST', `/reviews/${r.id}/cancel`))
 		});
@@ -249,7 +249,13 @@
 								</span>
 							{/if}
 							{#if (r.status === 'queued' || r.status === 'running') && !r.cancel_requested}
-								<Button variant="ghost" size="sm" disabled={busy.has(r.id)} onclick={() => stop(r)}>
+								<Button
+									variant="ghost"
+									size="sm"
+									aria-label={`Stop review: ${r.repository.name} #${r.pr_number}`}
+									disabled={busy.has(r.id)}
+									onclick={() => stop(r)}
+								>
 									<RiStopCircleLine /> Stop
 								</Button>
 							{/if}
