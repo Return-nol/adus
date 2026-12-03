@@ -6,7 +6,7 @@ use adus_db::{
     repositories::{self, NewRepository},
 };
 use axum::{Router, http::StatusCode};
-use common::{app, cookie_pair, get, post_json, send};
+use common::{app, cookie_pair, get, post_empty, post_json, send};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -317,5 +317,57 @@ async fn user_role_can_read_and_login_required(pool: PgPool) {
     assert_eq!(reply.body["total"], 1);
 
     let reply = send(&app, get("/api/v1/reviews", None)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cancel_marks_a_running_review_for_stopping(pool: PgPool) {
+    let app = app(pool.clone()).await;
+    let admin = setup_admin(&app).await;
+    let user = login_as_user(&app, &admin).await;
+    let repo = add_repo(&pool, ConnectionKind::Github, "acme", None, "api").await;
+    let id = add_review(&pool, repo, 1, "running", Some("2026-01-01T10:00:00Z")).await;
+
+    let uri = format!("/api/v1/reviews/{id}/cancel");
+    for _ in 0..2 {
+        let reply = send(&app, post_empty(&uri, Some(&user))).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+        assert_eq!(reply.body, Value::Null);
+    }
+
+    let reply = send(&app, get("/api/v1/reviews", Some(&user))).await;
+    let item = &reply.body["items"][0];
+    assert_eq!(item["cancel_requested"], true);
+    assert_eq!(item["cancelled_by"], "u@example.com");
+
+    sqlx::query("UPDATE reviews SET status = 'cancelled' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reply = send(&app, get("/api/v1/reviews?status=cancelled", Some(&user))).await;
+    assert_eq!(ids(&reply.body), [id.to_string()]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cancel_rejects_finished_and_unknown_reviews(pool: PgPool) {
+    let app = app(pool.clone()).await;
+    let admin = setup_admin(&app).await;
+    let repo = add_repo(&pool, ConnectionKind::Github, "acme", None, "api").await;
+    let done = add_review(&pool, repo, 1, "done", Some("2026-01-01T10:00:00Z")).await;
+
+    let reply = send(
+        &app,
+        post_empty(&format!("/api/v1/reviews/{done}/cancel"), Some(&admin)),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(reply.body["error"]["code"], "review_not_running");
+
+    let unknown = format!("/api/v1/reviews/{}/cancel", Uuid::new_v4());
+    let reply = send(&app, post_empty(&unknown, Some(&admin))).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    let reply = send(&app, post_empty(&unknown, None)).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
