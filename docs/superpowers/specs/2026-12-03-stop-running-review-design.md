@@ -40,7 +40,7 @@ Someone types `@adudu review` on a very large PR by accident. The review then ru
   - add `reviews.cancelled_by uuid NULL REFERENCES users(id) ON DELETE SET NULL`.
 - **API:** `POST /api/v1/reviews/{id}/cancel`.
   - Open to any logged-in user (`CurrentUser`, Admin or User). A stop destroys nothing, and the review can be run again.
-  - `202`: the row is `queued` or `running`. Sets `cancel_requested_at = now()` and `cancelled_by` when not yet set. Repeated calls are idempotent.
+  - `204`: the row is `queued` or `running`. Sets `cancel_requested_at = now()` and `cancelled_by` when not yet set. Repeated calls are idempotent.
   - `409 review_not_running`: the row has any other status.
   - `404`: the row does not exist.
   - Errors use `ApiError`; the handler uses `ApiPath`.
@@ -49,12 +49,13 @@ Someone types `@adudu review` on a very large PR by accident. The review then ru
   - When a stop is seen, `run` is dropped and the row is finished as `cancelled` with 0 comments. `review_pr` returns `Ok(Some(review_id))`, so the worker acks the job.
   - **Point of no return:** `run` raises a flag just before `post_review`. The watcher ignores stop requests after that, and the review finishes as usual (`done`).
   - A DB error in the watcher is logged and the watcher keeps going. The review is never failed because of it.
+  - **A stop wins over a failure:** when `run` ends with an error (retryable, fatal or timeout) and a stop was requested, the row is finished as `cancelled` and `review_pr` returns `Ok`. Otherwise a retryable error would delete the row and retry the job, and the stop would be lost.
 - **Stale sweep:** `fail_stale` marks a stale `queued`/`running` row as `cancelled` instead of `failed` when `cancel_requested_at` is set. This covers a worker that died after the request.
 - **List API and web:**
-  - Reviews carry `cancelled_by` as a display name.
+  - Each review in `GET /reviews` carries `cancel_requested` (bool) and `cancelled_by` (the user's email, or `null`). Users have no other display name.
   - `ReviewStatus` in `web/src/lib/components/reviews/review.ts` gets `cancelled`, with a neutral tone and the label "Stopped", and `statusNote` says "Stopped by <name>".
   - Rows that are `queued` or `running` show a **Stop** button. Clicking it does not open the row's sheet, and it opens a short confirm: "Stop this review? Nothing will be posted on the PR."
-  - After a `202`, the row shows "Stopping…" until the existing polling shows `cancelled` (or `done` when it was too late).
+  - After a `204`, the row shows "Stopping…" until the existing polling shows `cancelled` (or `done` when it was too late).
 - **Docs:** `docs/SPEC.md` (reviews status, API, migration list), and `docs/ARCHITECTURE.md` where the review lifecycle and timeouts are described.
 
 ## Left to the builder
