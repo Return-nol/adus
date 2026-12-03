@@ -17,6 +17,7 @@ pub enum ReviewStatus {
     Done,
     Failed,
     Skipped,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -34,6 +35,8 @@ pub struct Review {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    pub cancel_requested_at: Option<DateTime<Utc>>,
+    pub cancelled_by: Option<Uuid>,
 }
 
 pub struct NewReview {
@@ -43,7 +46,8 @@ pub struct NewReview {
 }
 
 const COLUMNS: &str = "id, repository_id, pr_number, base_sha, head_sha, trigger, status, error, \
-                       skip_reason, comments_posted, started_at, finished_at, created_at";
+                       skip_reason, comments_posted, started_at, finished_at, created_at, \
+                       cancel_requested_at, cancelled_by";
 
 /// Baris baru berstatus `queued`.
 pub async fn insert(pool: &PgPool, new: NewReview) -> Result<Review> {
@@ -128,10 +132,16 @@ pub async fn insert_failed(pool: &PgPool, new: NewReview, error: &str) -> Result
 pub const STALE_AFTER: Duration = Duration::from_secs(35 * 60);
 
 /// Saat proses mulai dan berkala dari scheduler: review `queued`/`running` yang sudah lebih lama
-/// dari `STALE_AFTER` ditandai gagal. Return jumlah barisnya.
+/// dari `STALE_AFTER` ditandai gagal (atau `cancelled` jika sudah diminta berhenti). Return jumlah barisnya.
 pub async fn fail_stale(pool: &PgPool) -> Result<u64> {
     let updated = sqlx::query(
-        "UPDATE reviews SET status = 'failed', error = $2, finished_at = now()          WHERE status IN ('queued', 'running')          AND COALESCE(started_at, created_at) < now() - make_interval(secs => $1)",
+        "UPDATE reviews SET \
+         status = CASE WHEN cancel_requested_at IS NULL THEN 'failed'::review_status \
+                       ELSE 'cancelled'::review_status END, \
+         error = CASE WHEN cancel_requested_at IS NULL THEN $2 END, \
+         finished_at = now() \
+         WHERE status IN ('queued', 'running') \
+         AND COALESCE(started_at, created_at) < now() - make_interval(secs => $1)",
     )
     .bind(STALE_AFTER.as_secs_f64())
     .bind(format!(
@@ -141,6 +151,50 @@ pub async fn fail_stale(pool: &PgPool) -> Result<u64> {
     .execute(pool)
     .await?;
     Ok(updated.rows_affected())
+}
+
+/// Hasil `request_cancel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelRequest {
+    Requested,
+    NotRunning,
+    NotFound,
+}
+
+/// Minta review `queued`/`running` berhenti. Permintaan pertama yang dicatat; yang berulang tidak
+/// menimpa `cancel_requested_at`/`cancelled_by`.
+pub async fn request_cancel(pool: &PgPool, id: Uuid, user_id: Uuid) -> Result<CancelRequest> {
+    let updated: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE reviews SET cancel_requested_at = COALESCE(cancel_requested_at, now()), \
+         cancelled_by = COALESCE(cancelled_by, $2) \
+         WHERE id = $1 AND status IN ('queued', 'running') RETURNING id",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    if updated.is_some() {
+        return Ok(CancelRequest::Requested);
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Ok(if exists {
+        CancelRequest::NotRunning
+    } else {
+        CancelRequest::NotFound
+    })
+}
+
+/// Apakah review ini sudah diminta berhenti; `false` jika barisnya tidak ada.
+pub async fn cancel_requested(pool: &PgPool, id: Uuid) -> Result<bool> {
+    let requested: Option<bool> =
+        sqlx::query_scalar("SELECT cancel_requested_at IS NOT NULL FROM reviews WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(requested.unwrap_or(false))
 }
 
 /// Review `done` terakhir untuk PR ini (dasar review inkremental).
@@ -202,6 +256,10 @@ pub struct HistoryRow {
     pub output_tokens: i64,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// Ada permintaan berhenti (review masih jalan atau sudah `cancelled`).
+    pub cancel_requested: bool,
+    /// Email pengguna yang meminta berhenti.
+    pub cancelled_by: Option<String>,
 }
 
 /// Filter `history`; `None` = semua.
@@ -229,10 +287,12 @@ pub async fn history(
          r.pr_number, r.trigger, r.status, \
          r.error, r.skip_reason, r.head_sha, r.comments_posted, \
          COALESCE(u.input_tokens, 0) AS input_tokens, COALESCE(u.output_tokens, 0) AS output_tokens, \
-         r.started_at, r.finished_at \
+         r.started_at, r.finished_at, (r.cancel_requested_at IS NOT NULL) AS cancel_requested, \
+         cu.email::text AS cancelled_by \
          FROM reviews r \
          JOIN repositories p ON p.id = r.repository_id \
          JOIN connections c ON c.id = p.connection_id \
+         LEFT JOIN users cu ON cu.id = r.cancelled_by \
          LEFT JOIN LATERAL ( \
              SELECT SUM(input_tokens)::bigint AS input_tokens, \
                     SUM(output_tokens)::bigint AS output_tokens \
@@ -427,5 +487,99 @@ mod tests {
         assert_eq!(status(fresh_queued.id).status, ReviewStatus::Queued);
         assert_eq!(status(fresh_running.id).status, ReviewStatus::Running);
         assert_eq!(status(restarted.id).status, ReviewStatus::Running);
+    }
+
+    async fn user(pool: &PgPool, email: &str) -> Uuid {
+        crate::users::insert(pool, email, "h", crate::users::Role::User, None)
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn request_cancel_only_while_queued_or_running(pool: PgPool) {
+        let a = repo(&pool, "1").await;
+        let first = user(&pool, "a@x.io").await;
+        let second = user(&pool, "b@x.io").await;
+        let queued = insert(&pool, new(a)).await.unwrap();
+        let running = insert(&pool, new(a)).await.unwrap();
+        set_running(&pool, running.id, "b", "h").await.unwrap();
+        let done = insert(&pool, new(a)).await.unwrap();
+        finish(&pool, done.id, ReviewStatus::Done, 0, None, None)
+            .await
+            .unwrap();
+
+        for id in [queued.id, running.id] {
+            assert_eq!(
+                request_cancel(&pool, id, first).await.unwrap(),
+                CancelRequest::Requested
+            );
+        }
+        assert_eq!(
+            request_cancel(&pool, done.id, first).await.unwrap(),
+            CancelRequest::NotRunning
+        );
+        assert_eq!(
+            request_cancel(&pool, Uuid::new_v4(), first).await.unwrap(),
+            CancelRequest::NotFound
+        );
+
+        let at = |rows: &[Review], id: Uuid| rows.iter().find(|r| r.id == id).unwrap().clone();
+        let before = at(&list(&pool, None, 1, 10).await.unwrap(), running.id);
+        assert_eq!(
+            request_cancel(&pool, running.id, second).await.unwrap(),
+            CancelRequest::Requested
+        );
+        let after = at(&list(&pool, None, 1, 10).await.unwrap(), running.id);
+        assert_eq!(after.cancelled_by, Some(first));
+        assert!(after.cancel_requested_at.is_some());
+        assert_eq!(after.cancel_requested_at, before.cancel_requested_at);
+
+        assert!(cancel_requested(&pool, running.id).await.unwrap());
+        assert!(!cancel_requested(&pool, done.id).await.unwrap());
+        assert!(!cancel_requested(&pool, Uuid::new_v4()).await.unwrap());
+
+        let filter = HistoryFilter {
+            repository_id: None,
+            status: None,
+            hide_skipped: false,
+        };
+        let (rows, _) = history(&pool, &filter, 1, 10).await.unwrap();
+        let row = |id: Uuid| rows.iter().find(|r| r.id == id).unwrap();
+        assert!(row(running.id).cancel_requested);
+        assert_eq!(row(running.id).cancelled_by.as_deref(), Some("a@x.io"));
+        assert!(!row(done.id).cancel_requested);
+        assert_eq!(row(done.id).cancelled_by, None);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn fail_stale_records_cancelled_when_stop_was_requested(pool: PgPool) {
+        let a = repo(&pool, "1").await;
+        let who = user(&pool, "a@x.io").await;
+        let stopped = insert(&pool, new(a)).await.unwrap();
+        let other = insert(&pool, new(a)).await.unwrap();
+        for id in [stopped.id, other.id] {
+            set_running(&pool, id, "b", "h").await.unwrap();
+        }
+        request_cancel(&pool, stopped.id, who).await.unwrap();
+        sqlx::query("UPDATE reviews SET started_at = started_at - interval '40 minutes'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(fail_stale(&pool).await.unwrap(), 2);
+
+        let rows = list(&pool, None, 1, 10).await.unwrap();
+        let row = |id: Uuid| rows.iter().find(|r| r.id == id).unwrap().clone();
+        let stopped = row(stopped.id);
+        assert_eq!(stopped.status, ReviewStatus::Cancelled);
+        assert_eq!(stopped.error, None);
+        assert!(stopped.finished_at.is_some());
+        let other = row(other.id);
+        assert_eq!(other.status, ReviewStatus::Failed);
+        assert_eq!(
+            other.error.as_deref(),
+            Some("interrupted (no progress for 35 min)")
+        );
     }
 }
