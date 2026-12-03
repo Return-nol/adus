@@ -40,7 +40,7 @@ crates/plugins  admin-toggled optional plugins (codegraph): catalog, per-process
 crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, requirements, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
 crates/server   axum: router(), state.rs, error.rs, auth.rs, spa.rs, webhooks.rs, doctor.rs, api/*
 crates/adus     binary (serve, gen-secret, check-config, doctor, healthcheck), worker loop & scheduler
-migrations/     sqlx migrations (0001..0012), embedded by crates/db
+migrations/     sqlx migrations (0001..0013), embedded by crates/db
 web/            SvelteKit SPA (adapter-static) + shadcn-svelte; web/build is embedded into the binary
 ```
 

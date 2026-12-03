@@ -1,6 +1,15 @@
 # Stop a running review from the dashboard
 
-Status: approved (2026-12-03)
+Date: 2026-12-03 · Status: implemented
+
+## Implementation deviations
+
+The code follows this design. Only these details differ or were left open; where a section differs, the code and [SPEC.md](../../SPEC.md) (§§3.1, 4.3, 7, 9) are right.
+
+- `cancel_requested` in the list API is also `true` for an already `cancelled` row; the web uses it only to hide the Stop button and to show `Stopping…` on `queued`/`running` rows.
+- A row ended by a stop (engine or stale sweep) has `error` left `NULL`.
+- The confirm text reads "Nothing will be posted on the pull request." (the design abbreviates it to "PR").
+- The posting flag is an `AtomicBool` passed into `run` (left to the builder); the watcher re-checks it after its DB read.
 
 ## Why
 
