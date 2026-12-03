@@ -17,7 +17,7 @@ use adus_llm::router::LlmRouter;
 use adus_plugins::registry::PluginRegistry;
 use adus_queue::{Delivery, Queue};
 use adus_review::engine::{
-    Engine, EngineError, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT,
+    CANCEL_POLL, Engine, EngineError, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT,
 };
 use adus_review::workspace::GitCliCloner;
 use async_trait::async_trait;
@@ -254,6 +254,7 @@ async fn fifth_failure_goes_to_dead_letter_and_marks_review_failed(pool: PgPool)
         review_timeout: REVIEW_TIMEOUT,
         specialists_review_timeout: SPECIALISTS_REVIEW_TIMEOUT,
         validate_timeout: VALIDATE_TIMEOUT,
+        cancel_poll: CANCEL_POLL,
         plugins: PluginRegistry::disabled(),
     };
     let delivery = deliver(&queue, &review_job(repo.id, 7), 5).await;

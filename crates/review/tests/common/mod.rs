@@ -16,7 +16,9 @@ use adus_git::{
 use adus_llm::router::{ChatError, ChatService, UsageContext};
 use adus_llm::{ChatRequest, ChatResponse, Message, StopReason, UserPart};
 use adus_plugins::registry::PluginRegistry;
-use adus_review::engine::{Engine, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT};
+use adus_review::engine::{
+    CANCEL_POLL, Engine, REVIEW_TIMEOUT, SPECIALISTS_REVIEW_TIMEOUT, VALIDATE_TIMEOUT,
+};
 use adus_review::workspace::{RepoCloner, RepoWorkspace, WorkspaceError};
 use async_trait::async_trait;
 use sqlx::PgPool;
@@ -52,6 +54,10 @@ pub struct GitState {
     pub diff_between_error: Option<GitError>,
     /// Jika diisi, `post_review` gagal dengan error ini.
     pub post_error: Option<GitError>,
+    /// Set when `post_review` is entered.
+    pub post_started: bool,
+    /// `post_review` waits this long (after `post_started`) before it posts.
+    pub post_review_delay: Duration,
     /// Jika diisi, `post_comment` gagal dengan error ini.
     pub comment_error: Option<GitError>,
     /// `(kind, org_or_owner, token)` tiap `create`.
@@ -99,6 +105,8 @@ impl FakeGit {
                 pr_diff_delay: Duration::ZERO,
                 diff_between_error: None,
                 post_error: None,
+                post_started: false,
+                post_review_delay: Duration::ZERO,
                 comment_error: None,
                 created: Vec::new(),
                 diff_between_calls: Vec::new(),
@@ -224,6 +232,12 @@ impl GitProvider for FakeGit {
         comments: &[InlineComment],
         summary: &str,
     ) -> Result<Vec<PostedComment>, GitError> {
+        let delay = {
+            let mut state = self.state();
+            state.post_started = true;
+            state.post_review_delay
+        };
+        tokio::time::sleep(delay).await;
         let mut state = self.state();
         if let Some(err) = &state.post_error {
             return Err(err.clone());
@@ -376,6 +390,7 @@ pub async fn setup(
             review_timeout: REVIEW_TIMEOUT,
             specialists_review_timeout: SPECIALISTS_REVIEW_TIMEOUT,
             validate_timeout: VALIDATE_TIMEOUT,
+            cancel_poll: CANCEL_POLL,
             plugins: PluginRegistry::disabled(),
         },
         git,

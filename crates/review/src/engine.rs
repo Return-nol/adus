@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use adus_core::crypto::Cipher;
@@ -71,6 +72,8 @@ pub const SPECIALISTS_REVIEW_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// review's budget (the budget starts after it), so the backstop in `review_pr` and the worker's
 /// `JOB_TIMEOUT` both leave room for it.
 pub const VALIDATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often a running review looks for a stop request (`Engine::cancel_poll`).
+pub const CANCEL_POLL: Duration = Duration::from_secs(2);
 
 /// Cap of the per-review code index build. It runs beside the review, so it must end well before
 /// the review's own budget.
@@ -108,6 +111,8 @@ pub struct Engine {
     /// Cap of push validation, which runs before the review budget starts. Production:
     /// `VALIDATE_TIMEOUT`.
     pub validate_timeout: Duration,
+    /// How often a running review checks for a stop request. Production: `CANCEL_POLL`.
+    pub cancel_poll: Duration,
     /// Optional plugins (codegraph); a review reads the admin's switch and the local status.
     pub plugins: PluginRegistry,
 }
@@ -282,10 +287,26 @@ impl Engine {
         // budget starts after push validation, so the backstop adds its cap.
         let backstop =
             self.review_timeout.max(self.specialists_review_timeout) + self.validate_timeout;
-        let run = self.run(&repo, review_id, pr_number, trigger, mode_override);
-        let outcome = match tokio::time::timeout(backstop, run).await {
-            Ok(outcome) => outcome,
-            Err(_elapsed) => Err(timed_out()),
+        // Set by `run` right before it posts: from then on a stop request is ignored, because
+        // the review is already on its way to the PR.
+        let posting = AtomicBool::new(false);
+        let run = self.run(
+            &repo,
+            review_id,
+            pr_number,
+            trigger,
+            mode_override,
+            &posting,
+        );
+        // A stop drops `run`, which cleans up the clone and the code index like a timeout does.
+        let outcome = tokio::select! {
+            outcome = tokio::time::timeout(backstop, run) => match outcome {
+                Ok(outcome) => outcome,
+                Err(_elapsed) => Err(timed_out()),
+            },
+            () = self.wait_for_stop(review_id, &posting) => {
+                return Ok(self.record_stopped(review_id).await);
+            }
         };
         let (status, posted, skip_reason) = match outcome {
             Ok(Outcome::Done {
@@ -308,6 +329,13 @@ impl Engine {
             }
             Ok(Outcome::Skipped(reason)) => (ReviewStatus::Skipped, 0, Some(reason)),
             Err(err) => {
+                // A stop wins over any failure: it never retries and never writes `failed`.
+                if matches!(
+                    reviews::cancel_requested(&self.db, review_id).await,
+                    Ok(true)
+                ) {
+                    return Ok(self.record_stopped(review_id).await);
+                }
                 let recorded = match &err {
                     EngineError::Retryable(..) => reviews::delete(&self.db, review_id).await,
                     EngineError::Fatal(message) => {
@@ -331,6 +359,35 @@ impl Engine {
         Ok(Some(review_id))
     }
 
+    /// Resolves once a stop is requested for `review_id`; stays pending once `posting` is set.
+    async fn wait_for_stop(&self, review_id: Uuid, posting: &AtomicBool) {
+        let mut tick = tokio::time::interval(self.cancel_poll);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if posting.load(Ordering::Relaxed) {
+                return std::future::pending().await;
+            }
+            match reviews::cancel_requested(&self.db, review_id).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(%review_id, error = %err, "could not check for a stop request");
+                }
+            }
+        }
+    }
+
+    /// Record a stopped review: nothing was posted, so `finished_at` is the only trace.
+    async fn record_stopped(&self, review_id: Uuid) -> Option<Uuid> {
+        let finished = reviews::finish(&self.db, review_id, ReviewStatus::Cancelled, 0, None, None);
+        if let Err(db_err) = finished.await {
+            tracing::warn!(%review_id, error = %db_err, "could not record review stop");
+        }
+        tracing::info!(%review_id, "review stopped on request");
+        Some(review_id)
+    }
+
     async fn run(
         &self,
         repo: &Repository,
@@ -338,6 +395,7 @@ impl Engine {
         pr_number: i64,
         trigger: Trigger,
         mode_override: Option<ReviewMode>,
+        posting: &AtomicBool,
     ) -> Result<Outcome, EngineError> {
         // Every budget counts from here, so the fetches and the clone count too.
         let start = Instant::now();
@@ -564,6 +622,7 @@ impl Engine {
                     redacted_comments = output.redacted_comments + usize::from(summary_redacted),
                     "secret redaction"
                 );
+                posting.store(true, Ordering::Relaxed);
                 match git
                     .post_review(&repo_ref, &pr, &output.comments, &summary)
                     .await
