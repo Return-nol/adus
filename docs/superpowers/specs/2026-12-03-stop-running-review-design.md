@@ -59,7 +59,7 @@ Someone types `@adudu review` on a very large PR by accident. The review then ru
   - When a stop is seen, `run` is dropped and the row is finished as `cancelled` with 0 comments. `review_pr` returns `Ok(Some(review_id))`, so the worker acks the job.
   - **Point of no return:** `run` raises a flag just before `post_review`. The watcher ignores stop requests after that, and the review finishes as usual (`done`).
   - A DB error in the watcher is logged and the watcher keeps going. The review is never failed because of it.
-  - **A stop wins over a failure:** when `run` ends with an error (retryable, fatal or timeout) and a stop was requested, the row is finished as `cancelled` and `review_pr` returns `Ok`. Otherwise a retryable error would delete the row and retry the job, and the stop would be lost.
+  - **A stop wins over a failure:** when `run` ends with an error (retryable, fatal or timeout) and a stop was requested before posting began, the row is finished as `cancelled` and `review_pr` returns `Ok`. Otherwise a retryable error would delete the row and retry the job, and the stop would be lost.
 - **Stale sweep:** `fail_stale` marks a stale `queued`/`running` row as `cancelled` instead of `failed` when `cancel_requested_at` is set. This covers a worker that died after the request.
 - **List API and web:**
   - Each review in `GET /reviews` carries `cancel_requested` (bool) and `cancelled_by` (the user's email, or `null`). Users have no other display name.
