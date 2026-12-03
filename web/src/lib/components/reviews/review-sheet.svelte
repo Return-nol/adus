@@ -13,6 +13,7 @@
 		duration,
 		fullDate,
 		skipLabel,
+		statusNote,
 		statusMeta,
 		triggerLabel,
 		type Review
@@ -70,6 +71,13 @@
 						<p class="font-semibold text-foreground">Review skipped</p>
 						<p class="text-muted-foreground">
 							{review.skip_reason ? skipLabel(review.skip_reason) : 'Skipped by review policy'}
+						</p>
+					</div>
+				{:else if review.status === 'cancelled'}
+					<div class="space-y-1 rounded-lg border border-border bg-muted/60 p-3.5">
+						<p class="font-semibold text-foreground">Review stopped</p>
+						<p class="text-muted-foreground">
+							{statusNote(review)}. Nothing was posted on the pull request.
 						</p>
 					</div>
 				{:else if review.status === 'done'}

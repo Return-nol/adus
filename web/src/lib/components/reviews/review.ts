@@ -1,6 +1,6 @@
 import type { StatusTone } from '#lib/components/status-pill.svelte';
 
-export type ReviewStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped';
+export type ReviewStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled';
 export type ReviewTrigger = 'opened' | 'updated' | 'command';
 
 export type Review = {
@@ -18,6 +18,10 @@ export type Review = {
 	output_tokens: number;
 	started_at: string | null;
 	finished_at: string | null;
+	/** A stop was requested; the engine finishes the run within a couple of seconds. */
+	cancel_requested: boolean;
+	/** Email of the user who stopped it. */
+	cancelled_by: string | null;
 };
 
 /** `GET /reviews`: one page, the filtered total, and the skipped count for the repo filter. */
@@ -26,14 +30,22 @@ export type ReviewPage = { items: Review[]; total: number; skipped: number };
 /** `GET /reviews` page size. */
 export const PER_PAGE = 20;
 
-export const reviewStatuses: ReviewStatus[] = ['queued', 'running', 'done', 'failed', 'skipped'];
+export const reviewStatuses: ReviewStatus[] = [
+	'queued',
+	'running',
+	'done',
+	'failed',
+	'skipped',
+	'cancelled'
+];
 
 export const statusMeta: Record<ReviewStatus, { label: string; tone: StatusTone }> = {
 	queued: { label: 'Queued', tone: 'neutral' },
 	running: { label: 'Running', tone: 'neutral' },
 	done: { label: 'Done', tone: 'success' },
 	failed: { label: 'Failed', tone: 'danger' },
-	skipped: { label: 'Skipped', tone: 'neutral' }
+	skipped: { label: 'Skipped', tone: 'neutral' },
+	cancelled: { label: 'Stopped', tone: 'neutral' }
 };
 
 export const triggerLabel: Record<ReviewTrigger, string> = {
@@ -55,10 +67,12 @@ const skipLabels: Record<string, string> = {
 
 export const skipLabel = (code: string) => skipLabels[code] ?? code;
 
-/** The one-line note under a status: the error of a failed run, the reason for a skipped one. */
+/** The one-line note under a status: the error of a failed run, the reason for a skipped one, who stopped a cancelled one. */
 export function statusNote(r: Review): string | null {
 	if (r.status === 'failed') return r.error;
 	if (r.status === 'skipped' && r.skip_reason) return skipLabel(r.skip_reason);
+	if (r.status === 'cancelled') return r.cancelled_by ? `Stopped by ${r.cancelled_by}` : 'Stopped';
+	if (r.cancel_requested && (r.status === 'queued' || r.status === 'running')) return 'Stopping…';
 	return null;
 }
 
