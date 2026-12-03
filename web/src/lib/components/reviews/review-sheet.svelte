@@ -154,9 +154,7 @@
 				</section>
 			</div>
 
-			<Sheet.Footer
-				class="flex-row items-center justify-between border-t border-border px-5 py-3.5"
-			>
+			<Sheet.Footer class="flex-row items-center justify-between px-5 py-3.5">
 				{#if prUrl}
 					<a
 						href={prUrl}
