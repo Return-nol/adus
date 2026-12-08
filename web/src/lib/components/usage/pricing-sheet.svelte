@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { api, ApiError, errorMessage, toastError } from '#lib/api.js';
 	import SearchInput from '#lib/components/search-input.svelte';
@@ -12,6 +13,7 @@
 	import * as Sheet from '#lib/components/ui/sheet/index.js';
 	import { confirm } from '#lib/confirm.svelte.js';
 	import { session } from '#lib/session.svelte.js';
+	import { createVirtualizer } from '@tanstack/svelte-virtual';
 	import type { PricingCatalog, PricingItem, SyncReport } from './usage.js';
 	import RiAddLine from 'remixicon-svelte/icons/add-line';
 	import RiEditLine from 'remixicon-svelte/icons/edit-line';
@@ -83,6 +85,40 @@
 			return true;
 		});
 	});
+
+	// Only the rows in view are rendered: after a catalog sync, All holds thousands of models.
+	let listEl = $state<HTMLDivElement | null>(null);
+	const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+		count: 0,
+		getScrollElement: () => listEl,
+		estimateSize: () => 76,
+		overscan: 10
+	});
+	$effect(() => {
+		const rows = filtered;
+		// Read so the virtualizer picks up the list element once it mounts.
+		void listEl;
+		// `setOptions` updates the store: read it untracked, or this effect would rerun itself.
+		untrack(() => $virtualizer).setOptions({
+			count: rows.length,
+			getItemKey: (index) => rows[index]?.model_id ?? index
+		});
+	});
+
+	// The template re-renders before the effect above passes a shorter count: skip stale rows.
+	const visibleRows = $derived(
+		$virtualizer.getVirtualItems().filter((row) => row.index < filtered.length)
+	);
+
+	function setSegment(value: Segment) {
+		segment = value;
+		listEl?.scrollTo({ top: 0 });
+	}
+
+	function setQuery(value: string) {
+		query = value;
+		listEl?.scrollTo({ top: 0 });
+	}
 
 	const syncStatusText = $derived.by(() => {
 		if (!catalog) return '';
@@ -283,9 +319,9 @@
 			</Sheet.Description>
 		</Sheet.Header>
 
-		<div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+		<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
 			{#if loadError && !catalog}
-				<Empty.Root class="py-10">
+				<Empty.Root class="shrink-0 py-10">
 					<Empty.Header>
 						<Empty.Title>Failed to load model pricing</Empty.Title>
 						<Empty.Description>{loadError}</Empty.Description>
@@ -299,7 +335,7 @@
 			{:else}
 				<!-- Top status bar -->
 				<div
-					class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5"
+					class="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5"
 				>
 					<div class="min-w-0 space-y-0.5">
 						<p class="text-xs font-medium text-foreground">
@@ -334,7 +370,7 @@
 				<!-- Inline add / edit form -->
 				{#if isAdmin && formOpen}
 					<form
-						class="space-y-3 rounded-lg border border-border bg-card p-4"
+						class="shrink-0 space-y-3 rounded-lg border border-border bg-card p-4"
 						novalidate
 						onsubmit={submitRate}
 					>
@@ -451,14 +487,14 @@
 				{/if}
 
 				<!-- Filter bar -->
-				<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+				<div class="flex shrink-0 flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
 					<SegmentedControl
-						bind:value={segment}
+						bind:value={() => segment, setSegment}
 						options={segmentOptions}
 						aria-label="Filter models by status"
 					/>
 					<SearchInput
-						bind:value={query}
+						bind:value={() => query, setQuery}
 						class="sm:w-52"
 						placeholder="Filter models…"
 						aria-label="Filter models"
@@ -468,101 +504,115 @@
 				<!-- Model list -->
 				{#if loading && !catalog}
 					<div
-						class="flex h-40 items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground"
+						class="flex h-40 shrink-0 items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground"
 					>
 						Loading model rates…
 					</div>
 				{:else if filtered.length === 0}
 					<div
-						class="flex h-36 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-xs text-muted-foreground"
+						class="flex h-36 shrink-0 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-xs text-muted-foreground"
 					>
 						{items.length === 0
 							? 'No models in the pricing catalog yet.'
 							: 'No models match this filter.'}
 					</div>
 				{:else}
-					<div class="divide-y divide-border rounded-lg border border-border bg-card">
-						{#each filtered as item (item.model_id)}
-							<div class="space-y-2 px-3.5 py-3">
-								<div class="flex flex-wrap items-center justify-between gap-2">
-									<div class="flex min-w-0 flex-wrap items-center gap-2">
-										<span
-											class="truncate font-mono text-xs font-medium text-foreground"
-											title={item.model_id}
-										>
-											{item.model_id}
-										</span>
-										{#if item.in_use && segment !== 'in_use'}
-											<Badge variant="outline" class="h-4 px-1.5 text-[10px] font-normal">
-												In use
-											</Badge>
-										{/if}
-										{#if item.source === 'custom'}
-											<Badge variant="default">Custom</Badge>
-										{:else if item.source === 'synced'}
-											<Badge variant="secondary">Synced</Badge>
-										{:else if item.source === 'embedded'}
-											<Badge variant="outline">Built-in</Badge>
-										{:else}
-											<StatusPill tone="warning">Unpriced</StatusPill>
-										{/if}
-									</div>
-
-									{#if isAdmin}
-										<div class="flex shrink-0 items-center gap-1">
-											<Button
-												variant="ghost"
-												size="xs"
-												onclick={() => openEditForm(item)}
-												aria-label={`Edit rate for ${item.model_id}`}
+					<div
+						bind:this={listEl}
+						class="min-h-64 flex-1 overflow-y-auto rounded-lg border border-border bg-card"
+					>
+						<div class="relative w-full" style:height="{$virtualizer.getTotalSize()}px">
+							{#each visibleRows as row (row.key)}
+								{@const item = filtered[row.index]}
+								<div
+									data-index={row.index}
+									class={[
+										'absolute top-0 left-0 w-full space-y-2 px-3.5 py-3',
+										row.index < filtered.length - 1 && 'border-b border-border'
+									]}
+									style:transform="translateY({row.start}px)"
+									{@attach (el) => untrack(() => $virtualizer).measureElement(el)}
+								>
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<div class="flex min-w-0 flex-wrap items-center gap-2">
+											<span
+												class="truncate font-mono text-xs font-medium text-foreground"
+												title={item.model_id}
 											>
-												<RiEditLine aria-hidden="true" />
-												Edit
-											</Button>
+												{item.model_id}
+											</span>
+											{#if item.in_use && segment !== 'in_use'}
+												<Badge variant="outline" class="h-4 px-1.5 text-[10px] font-normal">
+													In use
+												</Badge>
+											{/if}
 											{#if item.source === 'custom'}
+												<Badge variant="default">Custom</Badge>
+											{:else if item.source === 'synced'}
+												<Badge variant="secondary">Synced</Badge>
+											{:else if item.source === 'embedded'}
+												<Badge variant="outline">Built-in</Badge>
+											{:else}
+												<StatusPill tone="warning">Unpriced</StatusPill>
+											{/if}
+										</div>
+
+										{#if isAdmin}
+											<div class="flex shrink-0 items-center gap-1">
 												<Button
 													variant="ghost"
 													size="xs"
-													class="text-muted-foreground hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/15"
-													onclick={() => confirmReset(item)}
-													aria-label={`Reset custom rate for ${item.model_id}`}
+													onclick={() => openEditForm(item)}
+													aria-label={`Edit rate for ${item.model_id}`}
 												>
-													<RiRestartLine aria-hidden="true" />
-													Reset
+													<RiEditLine aria-hidden="true" />
+													Edit
 												</Button>
-											{/if}
-										</div>
-									{/if}
-								</div>
+												{#if item.source === 'custom'}
+													<Button
+														variant="ghost"
+														size="xs"
+														class="text-muted-foreground hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/15"
+														onclick={() => confirmReset(item)}
+														aria-label={`Reset custom rate for ${item.model_id}`}
+													>
+														<RiRestartLine aria-hidden="true" />
+														Reset
+													</Button>
+												{/if}
+											</div>
+										{/if}
+									</div>
 
-								<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4">
-									<div class="flex items-baseline justify-between gap-2 sm:block">
-										<span class="text-[11px] text-muted-foreground">In</span>
-										<div class="font-mono text-foreground tabular-nums">
-											{formatRate(item.effective?.input_per_m)}
+									<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4">
+										<div class="flex items-baseline justify-between gap-2 sm:block">
+											<span class="text-[11px] text-muted-foreground">In</span>
+											<div class="font-mono text-foreground tabular-nums">
+												{formatRate(item.effective?.input_per_m)}
+											</div>
 										</div>
-									</div>
-									<div class="flex items-baseline justify-between gap-2 sm:block">
-										<span class="text-[11px] text-muted-foreground">Out</span>
-										<div class="font-mono text-foreground tabular-nums">
-											{formatRate(item.effective?.output_per_m)}
+										<div class="flex items-baseline justify-between gap-2 sm:block">
+											<span class="text-[11px] text-muted-foreground">Out</span>
+											<div class="font-mono text-foreground tabular-nums">
+												{formatRate(item.effective?.output_per_m)}
+											</div>
 										</div>
-									</div>
-									<div class="flex items-baseline justify-between gap-2 sm:block">
-										<span class="text-[11px] text-muted-foreground">Cache R</span>
-										<div class="font-mono text-muted-foreground tabular-nums">
-											{formatRate(item.effective?.cache_read_per_m)}
+										<div class="flex items-baseline justify-between gap-2 sm:block">
+											<span class="text-[11px] text-muted-foreground">Cache R</span>
+											<div class="font-mono text-muted-foreground tabular-nums">
+												{formatRate(item.effective?.cache_read_per_m)}
+											</div>
 										</div>
-									</div>
-									<div class="flex items-baseline justify-between gap-2 sm:block">
-										<span class="text-[11px] text-muted-foreground">Cache W</span>
-										<div class="font-mono text-muted-foreground tabular-nums">
-											{formatRate(item.effective?.cache_write_per_m)}
+										<div class="flex items-baseline justify-between gap-2 sm:block">
+											<span class="text-[11px] text-muted-foreground">Cache W</span>
+											<div class="font-mono text-muted-foreground tabular-nums">
+												{formatRate(item.effective?.cache_write_per_m)}
+											</div>
 										</div>
 									</div>
 								</div>
-							</div>
-						{/each}
+							{/each}
+						</div>
 					</div>
 				{/if}
 			{/if}
