@@ -13,6 +13,7 @@
 	import SegmentedControl from '#lib/components/segmented-control.svelte';
 	import StatTile from '#lib/components/stat-tile.svelte';
 	import StatusPill from '#lib/components/status-pill.svelte';
+	import PricingSheet from '#lib/components/usage/pricing-sheet.svelte';
 	import {
 		breakdownColumns,
 		breakdownCount,
@@ -466,3 +467,5 @@
 		</Section.Root>
 	</div>
 </Page.Root>
+
+<PricingSheet bind:open={pricingOpen} onchanged={reload} />
