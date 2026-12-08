@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     sync::{
         Arc, OnceLock,
@@ -545,7 +545,7 @@ pub async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Ve
 #[derive(Deserialize)]
 struct ModelsDevProvider {
     #[serde(default)]
-    models: HashMap<String, ModelsDevModel>,
+    models: BTreeMap<String, ModelsDevModel>,
 }
 
 #[derive(Deserialize)]
@@ -561,14 +561,32 @@ struct ModelsDevCost {
     cache_write: Option<f64>,
 }
 
+struct ModelsDevCandidate {
+    tier: u8,
+    input: f64,
+    output: f64,
+    provider_id: String,
+}
+
+fn is_better_candidate(cand: &ModelsDevCandidate, existing: &ModelsDevCandidate) -> bool {
+    cand.tier
+        .cmp(&existing.tier)
+        .then_with(|| (cand.input + cand.output).total_cmp(&(existing.input + existing.output)))
+        .then_with(|| cand.input.total_cmp(&existing.input))
+        .then_with(|| cand.output.total_cmp(&existing.output))
+        .then_with(|| cand.provider_id.cmp(&existing.provider_id))
+        == std::cmp::Ordering::Less
+}
+
 pub fn parse_models_dev(bytes: &[u8]) -> Result<Vec<PricingInput>, String> {
-    let providers: HashMap<String, ModelsDevProvider> =
+    let providers: BTreeMap<String, ModelsDevProvider> =
         serde_json::from_slice(bytes).map_err(|e| format!("invalid models.dev JSON: {e}"))?;
 
-    let mut entries: HashMap<String, (bool, PricingInput)> = HashMap::new();
+    let mut entries: BTreeMap<String, (ModelsDevCandidate, PricingInput)> = BTreeMap::new();
 
     for (provider_id, provider) in providers {
-        let is_canonical = CANONICAL_PROVIDERS.contains(&provider_id.to_ascii_lowercase().as_str());
+        let provider_lower = provider_id.to_ascii_lowercase();
+        let is_canonical = CANONICAL_PROVIDERS.contains(&provider_lower.as_str());
         for (model_key, model) in provider.models {
             let Some(cost) = model.cost else {
                 continue;
@@ -590,6 +608,19 @@ pub fn parse_models_dev(bytes: &[u8]) -> Result<Vec<PricingInput>, String> {
                 continue;
             }
 
+            let tier = if is_canonical {
+                0
+            } else if input > 0.0 || output > 0.0 || model_id.ends_with(":free") {
+                1
+            } else {
+                2
+            };
+            let candidate = ModelsDevCandidate {
+                tier,
+                input,
+                output,
+                provider_id: provider_lower.clone(),
+            };
             let input_row = PricingInput {
                 model_id: model_id.clone(),
                 input_per_m: input,
@@ -600,10 +631,10 @@ pub fn parse_models_dev(bytes: &[u8]) -> Result<Vec<PricingInput>, String> {
 
             match entries.get(&model_id) {
                 None => {
-                    entries.insert(model_id, (is_canonical, input_row));
+                    entries.insert(model_id, (candidate, input_row));
                 }
-                Some((existing_canonical, _)) if !*existing_canonical && is_canonical => {
-                    entries.insert(model_id, (true, input_row));
+                Some((existing, _)) if is_better_candidate(&candidate, existing) => {
+                    entries.insert(model_id, (candidate, input_row));
                 }
                 _ => {}
             }
@@ -876,10 +907,28 @@ mod tests {
         let models_dev_json = serde_json::json!({
             "third-party-proxy": {
                 "models": {
-                    "gpt-5": { "cost": { "input": 99.0, "output": 99.0 } },
+                    "gpt-5": { "cost": { "input": 0.01, "output": 0.01 } },
                     "proxy-only": { "cost": { "input": 1.0, "output": 2.0 } },
                     "bad-neg": { "cost": { "input": -1.0, "output": 2.0 } },
                     "bad-huge": { "cost": { "input": 10001.0, "output": 2.0 } }
+                }
+            },
+            "alpha-expensive": {
+                "models": {
+                    "deepseek-ai/deepseek-v4.1-flash-1017": { "cost": { "input": 0.20, "output": 0.80 } }
+                }
+            },
+            "beta-free-preview": {
+                "models": {
+                    "deepseek-ai/deepseek-v4.1-flash-1017": { "cost": { "input": 0.0, "output": 0.0 } },
+                    "deepseek-ai/deepseek-v4.1-flash-1017:free": { "cost": { "input": 0.0, "output": 0.0 } }
+                }
+            },
+            "zeta-cheap": {
+                "models": {
+                    "deepseek-ai/deepseek-v4.1-flash-1017": {
+                        "cost": { "input": 0.064, "output": 0.24, "cache_read": 0.0012 }
+                    }
                 }
             },
             "openai": {
@@ -890,13 +939,28 @@ mod tests {
         });
         let parsed_md =
             parse_models_dev(models_dev_json.to_string().as_bytes()).expect("should parse");
-        assert_eq!(parsed_md.len(), 2);
+        assert_eq!(parsed_md.len(), 4);
         let gpt5 = parsed_md
             .iter()
             .find(|r| r.model_id == "gpt-5")
             .expect("gpt-5 present");
         assert_eq!(gpt5.input_per_m, 1.25);
         assert_eq!(gpt5.cache_read_per_m, Some(0.125));
+
+        let deepseek_paid = parsed_md
+            .iter()
+            .find(|r| r.model_id == "deepseek-ai/deepseek-v4.1-flash-1017")
+            .expect("deepseek paid present");
+        assert_eq!(deepseek_paid.input_per_m, 0.064);
+        assert_eq!(deepseek_paid.output_per_m, 0.24);
+        assert_eq!(deepseek_paid.cache_read_per_m, Some(0.0012));
+
+        let deepseek_free = parsed_md
+            .iter()
+            .find(|r| r.model_id == "deepseek-ai/deepseek-v4.1-flash-1017:free")
+            .expect("deepseek free present");
+        assert_eq!(deepseek_free.input_per_m, 0.0);
+        assert_eq!(deepseek_free.output_per_m, 0.0);
 
         let openrouter_json = serde_json::json!({
             "data": [
