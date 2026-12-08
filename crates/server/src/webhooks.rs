@@ -326,11 +326,13 @@ fn azure_comment(resource: &Value, repo_id: Uuid) -> Option<Job> {
     }
     let pr = &resource["pullRequest"];
     let pr_number = pr_number(&pr["pullRequestId"])?;
-    if comment["parentCommentId"]
+    // Azure numbers comments per thread from 1, and a reply posted through the API may leave
+    // `parentCommentId` at 0: any comment after the first is a reply.
+    let is_reply = comment["parentCommentId"]
         .as_i64()
         .is_some_and(|parent| parent > 0)
-        && !has_command(text)
-    {
+        || comment["id"].as_i64().is_some_and(|id| id > 1);
+    if is_reply && !has_command(text) {
         return Some(Job::ThreadReply {
             repository_id: repo_id,
             pr_number,
@@ -705,11 +707,49 @@ Thanks!"
             })
         );
 
+        // A reply posted through the API may carry `parentCommentId` 0 or none at all.
+        let reply = Some(Job::ThreadReply {
+            repository_id: id,
+            pr_number: 1,
+            thread_id: "5".into(),
+            comment_id: "2".into(),
+        });
+        let mut api_reply = body.clone();
+        api_reply["resource"]["comment"]["parentCommentId"] = json!(0);
+        assert_eq!(parse_azure(&api_reply, id), reply);
+        api_reply["resource"]["comment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parentCommentId");
+        assert_eq!(parse_azure(&api_reply, id), reply);
+
+        // A command inside a thread is still a command.
+        let mut command = body.clone();
+        command["resource"]["comment"]["parentCommentId"] = json!(0);
+        command["resource"]["comment"]["content"] = json!("@adudu review");
+        assert!(matches!(
+            parse_azure(&command, id),
+            Some(Job::PrComment { .. })
+        ));
+
         // The first comment of a thread is not a reply.
         let mut root = body.clone();
         root["resource"]["comment"]["parentCommentId"] = json!(0);
+        root["resource"]["comment"]["id"] = json!(1);
         assert!(matches!(
             parse_azure(&root, id),
+            Some(Job::PrComment { .. })
+        ));
+
+        // Without a comment id only `parentCommentId` decides.
+        let mut no_id = body.clone();
+        no_id["resource"]["comment"]["parentCommentId"] = json!(0);
+        no_id["resource"]["comment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("id");
+        assert!(matches!(
+            parse_azure(&no_id, id),
             Some(Job::PrComment { .. })
         ));
 
