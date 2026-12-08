@@ -144,3 +144,8 @@ Cause unknown: harness or model. Kodus has not been run on Sonnet 5.5 here, so t
 - `learn.rs` curator prompt: for a thread Adus closed as by design, Azure `status` is now `"wontFix"` next to `adus_finding.outcome: "by_design"`; omit `status` when `thread.adus` is present, or state that the Adus outcome wins
 - Worker: a busy `PrComment` / `ThreadReply` logs `pr_busy` at info and re-queues every 5 s (about 360 times during a 30 min review); drop to `debug` for comment jobs if logs get noisy. An API reply in a human thread now costs one `get_thread` call in `help_reply`
 - Not verified against live Azure: whether comment edits fire `ms.vss-code.git-pullrequest-comment-event` (an edited `@adudu <unknown>` reply in a human thread would get the help text again, as UI replies already did)
+
+## Pricing sheet virtual list (plan 2026-12-08-pricing-sheet-virtual-list, review 2026-12-08)
+
+- Closing and reopening the Model pricing sheet restores the last scroll position (segment and query also survive); reset `scrollOffset` on open if that should start at the top
+- One extra render per filter change: the template renders the old virtual items once before the effect passes the new count (about 30 rows, harmless)

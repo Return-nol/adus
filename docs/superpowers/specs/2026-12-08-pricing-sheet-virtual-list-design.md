@@ -23,7 +23,7 @@ Clicking **All** in the Model pricing sheet (`web/src/lib/components/usage/prici
 
 ## Design
 
-- The sheet body becomes a column: error/empty state, status bar, add/edit form and filter toolbar are `shrink-0`; the model list is its own scroll area (`min-h-0 flex-1 overflow-y-auto`) and is the virtualizer's scroll element. The filter stays visible while scrolling.
+- The sheet body becomes a column: error/empty state, status bar, add/edit form and filter toolbar are `shrink-0`; the model list is its own scroll area (`min-h-64 flex-1 overflow-y-auto`; the body still scrolls on short screens so the list never collapses when the form is open) and is the virtualizer's scroll element. The filter stays visible while scrolling.
 - `createVirtualizer({ count: filtered.length, getScrollElement, estimateSize: () => 76, overscan: 10, getItemKey: (i) => filtered[i].model_id })`. Rows have variable height (rate grid is 2 columns below `sm`, names wrap, admin-only actions), so each rendered row is measured with `measureElement` (`data-index` on the row).
 - The virtualizer options follow `filtered` (count and key) and the list scrolls back to the top when the segment or the search query changes.
 - Applies to every segment (In use, Custom, All).

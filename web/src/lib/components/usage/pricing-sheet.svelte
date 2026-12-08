@@ -112,11 +112,18 @@
 
 	function setSegment(value: Segment) {
 		segment = value;
-		listEl?.scrollTo({ top: 0 });
+		scrollToTop();
 	}
 
 	function setQuery(value: string) {
 		query = value;
+		scrollToTop();
+	}
+
+	// Also reset the virtualizer's own offset: when an empty filter unmounted the list, it
+	// would otherwise restore the old position on the remounted list.
+	function scrollToTop() {
+		untrack(() => $virtualizer).scrollOffset = 0;
 		listEl?.scrollTo({ top: 0 });
 	}
 
