@@ -1,6 +1,6 @@
 # Azure thread replies: API replies, "by design" status, replies before reviews
 
-Date: 2026-12-08 · Status: approved
+Date: 2026-12-08 · Status: implemented
 
 ## Why
 
