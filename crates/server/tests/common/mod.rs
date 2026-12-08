@@ -14,7 +14,7 @@ use adus_git::{
 use adus_llm::router::LlmRouter;
 use adus_plugins::registry::PluginRegistry;
 use adus_queue::Queue;
-use adus_server::{AppState, router};
+use adus_server::{AppState, pricing::PricingSync, router};
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -87,6 +87,7 @@ pub fn app_state(
         queue,
         doctor: Default::default(),
         plugins: PluginRegistry::disabled(),
+        pricing: PricingSync::default(),
     }
 }
 
@@ -113,6 +114,15 @@ pub async fn app_with_plugins(pool: PgPool, plugins: PluginRegistry) -> Router {
     let git = Arc::new(FakeGitFactory::default());
     let mut state = app_state(pool, "http://localhost:8000", git, queue);
     state.plugins = plugins;
+    router(state)
+}
+
+/// Router with a custom `PricingSync` (for local `wiremock` tests).
+pub async fn app_with_pricing(pool: PgPool, pricing: PricingSync) -> Router {
+    let queue = test_queue(SHARED_QUEUE_PREFIX).await;
+    let git = Arc::new(FakeGitFactory::default());
+    let mut state = app_state(pool, "http://localhost:8000", git, queue);
+    state.pricing = pricing;
     router(state)
 }
 

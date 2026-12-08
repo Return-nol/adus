@@ -7,7 +7,7 @@ use adus_plugins::registry::PluginRegistry;
 use adus_queue::Queue;
 use sqlx::PgPool;
 
-use crate::doctor::DoctorCache;
+use crate::{doctor::DoctorCache, pricing::PricingSync};
 
 /// State bersama untuk semua handler.
 #[derive(Clone)]
@@ -26,4 +26,6 @@ pub struct AppState {
     pub doctor: DoctorCache,
     /// Optional plugins (codegraph): install status of this process.
     pub plugins: PluginRegistry,
+    /// On-demand model pricing sync client (`models.dev` + OpenRouter).
+    pub pricing: PricingSync,
 }
