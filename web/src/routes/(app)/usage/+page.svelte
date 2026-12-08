@@ -18,6 +18,8 @@
 		breakdownCount,
 		breakdownHeaders,
 		breakdownLabel,
+		formatUsd,
+		formatUsdExact,
 		isoDay,
 		presets,
 		sameDay,
@@ -42,13 +44,23 @@
 		label: breakdownLabel[value]
 	}));
 
-	const chartConfig = {
+	const chartModeOptions = [
+		{ value: 'tokens' as const, label: 'Tokens' },
+		{ value: 'cost' as const, label: 'Cost' }
+	];
+	const tokenChartConfig = {
 		input_tokens: { label: 'Input', color: 'var(--chart-2)' },
 		output_tokens: { label: 'Output', color: 'var(--chart-1)' }
 	} satisfies Chart.ChartConfig;
-	const series = [
-		{ key: 'input_tokens', label: 'Input', color: chartConfig.input_tokens.color },
-		{ key: 'output_tokens', label: 'Output', color: chartConfig.output_tokens.color }
+	const costChartConfig = {
+		cost_usd: { label: 'Est. cost (USD)', color: 'var(--chart-1)' }
+	} satisfies Chart.ChartConfig;
+	const tokenSeries = [
+		{ key: 'input_tokens', label: 'Input', color: tokenChartConfig.input_tokens.color },
+		{ key: 'output_tokens', label: 'Output', color: tokenChartConfig.output_tokens.color }
+	];
+	const costSeries = [
+		{ key: 'cost_usd', label: 'Est. cost (USD)', color: costChartConfig.cost_usd.color }
 	];
 
 	let { data }: PageProps = $props();
@@ -59,6 +71,17 @@
 	const rows = $derived(data.rows);
 	let query = $state('');
 	let pickerOpen = $state(false);
+	let pricingOpen = $state(false);
+	let chartMode = $state<'tokens' | 'cost'>('tokens');
+
+	const activeChartConfig = $derived(chartMode === 'tokens' ? tokenChartConfig : costChartConfig);
+	const activeSeries = $derived(chartMode === 'tokens' ? tokenSeries : costSeries);
+	const chartData = $derived(
+		daily.map((d) => ({
+			...d,
+			cost_usd: d.estimated_cost_usd ?? 0
+		}))
+	);
 
 	const totals = $derived(
 		daily.reduce(
@@ -67,9 +90,21 @@
 				output: t.output + d.output_tokens,
 				cache: t.cache + d.cache_read_tokens,
 				calls: t.calls + d.calls,
-				failed: t.failed + d.failed_calls
+				failed: t.failed + d.failed_calls,
+				cost: t.cost + (d.estimated_cost_usd ?? 0),
+				hasPriced: t.hasPriced || d.estimated_cost_usd !== null,
+				unpricedTokens: t.unpricedTokens + d.unpriced_tokens
 			}),
-			{ input: 0, output: 0, cache: 0, calls: 0, failed: 0 }
+			{
+				input: 0,
+				output: 0,
+				cache: 0,
+				calls: 0,
+				failed: 0,
+				cost: 0,
+				hasPriced: false,
+				unpricedTokens: 0
+			}
 		)
 	);
 	const empty = $derived(totals.calls === 0 && totals.input + totals.output === 0);
@@ -85,13 +120,38 @@
 	);
 
 	/** The numeric columns of a breakdown row, in header order. */
-	const figures = (r: BreakdownRow) => [
-		{ label: 'Input', value: r.input_tokens },
-		{ label: 'Cache read', value: r.cache_read_tokens },
-		{ label: 'Output', value: r.output_tokens },
-		{ label: 'Total', value: r.input_tokens + r.output_tokens },
-		{ label: 'Calls', value: r.calls }
-	];
+	const figures = (r: BreakdownRow) => {
+		const costCell =
+			r.estimated_cost_usd === null
+				? { display: '—', title: undefined }
+				: r.unpriced_tokens > 0
+					? {
+							display: `${formatUsd(r.estimated_cost_usd)}*`,
+							title: `Partial — excludes ${count(r.unpriced_tokens)} unpriced tokens (${formatUsdExact(r.estimated_cost_usd)})`
+						}
+					: {
+							display: formatUsd(r.estimated_cost_usd),
+							title: formatUsdExact(r.estimated_cost_usd)
+						};
+
+		return [
+			{ label: 'Input', display: compact(r.input_tokens), title: count(r.input_tokens) },
+			{
+				label: 'Cache read',
+				display: compact(r.cache_read_tokens),
+				title: count(r.cache_read_tokens)
+			},
+			{ label: 'Output', display: compact(r.output_tokens), title: count(r.output_tokens) },
+			{
+				label: 'Total',
+				display: compact(r.input_tokens + r.output_tokens),
+				title: count(r.input_tokens + r.output_tokens),
+				emphasize: true
+			},
+			{ label: 'Est. cost', ...costCell },
+			{ label: 'Calls', display: count(r.calls), title: count(r.calls) }
+		];
+	};
 
 	/** The calendar reports a half-picked range (start only) too; load once both ends are set. */
 	function setRange(next: DateRange | undefined) {
@@ -163,6 +223,7 @@
 					<RangeCalendar bind:value={() => range, setRange} numberOfMonths={2} maxDays={366} />
 				</Popover.Content>
 			</Popover.Root>
+			<Button variant="outline" onclick={() => (pricingOpen = true)}>Model pricing</Button>
 			<Button
 				variant="outline"
 				size="icon"
@@ -178,7 +239,7 @@
 
 	<div class="grid grid-cols-1 gap-6">
 		<!-- Totals for the range. -->
-		<section aria-label="Totals" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+		<section aria-label="Totals" class="grid grid-cols-2 gap-3 lg:grid-cols-5">
 			<StatTile
 				size="lg"
 				label="Total tokens"
@@ -213,21 +274,49 @@
 					No failed calls
 				{/if}
 			</StatTile>
+			<StatTile
+				size="lg"
+				label="Estimated cost"
+				value={totals.hasPriced ? formatUsd(totals.cost) : '—'}
+				title={totals.hasPriced ? formatUsdExact(totals.cost) : undefined}
+			>
+				{#if totals.unpricedTokens > 0 && totals.hasPriced}
+					<span class="inline-flex flex-wrap items-center gap-1.5">
+						<StatusPill tone="warning">Partial</StatusPill>
+						<span>{compact(totals.unpricedTokens)} unpriced</span>
+					</span>
+				{:else if !totals.hasPriced && totals.input + totals.output > 0}
+					No model rates configured
+				{:else}
+					Based on current rates
+				{/if}
+			</StatTile>
 		</section>
 
-		<!-- Tokens per day. -->
+		<!-- Tokens or cost per day. -->
 		<Section.Root>
 			<Section.Header>
-				<Section.Title>Tokens per day</Section.Title>
-				<Section.Description>Input and output tokens per UTC day, stacked.</Section.Description>
-				<Section.Actions class="flex items-center gap-3 text-xs text-muted-foreground">
-					{#each series as s (s.key)}
+				<Section.Title>
+					{chartMode === 'tokens' ? 'Tokens per day' : 'Estimated cost per day'}
+				</Section.Title>
+				<Section.Description>
+					{chartMode === 'tokens'
+						? 'Input and output tokens per UTC day, stacked.'
+						: 'Estimated USD cost per UTC day based on current model rates.'}
+				</Section.Description>
+				<Section.Actions class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+					{#each activeSeries as s (s.key)}
 						<span class="inline-flex items-center gap-1.5">
 							<span class="size-2.5 rounded-sm" style:background-color={s.color} aria-hidden="true"
 							></span>
 							{s.label}
 						</span>
 					{/each}
+					<SegmentedControl
+						bind:value={chartMode}
+						options={chartModeOptions}
+						aria-label="Chart metric"
+					/>
 				</Section.Actions>
 			</Section.Header>
 			<Section.Content>
@@ -238,13 +327,13 @@
 						No LLM calls in this range.
 					</div>
 				{:else}
-					<Chart.Container config={chartConfig} class="aspect-auto h-64 w-full">
+					<Chart.Container config={activeChartConfig} class="aspect-auto h-64 w-full">
 						<BarChart
-							data={daily}
+							data={chartData}
 							x="date"
 							axis="x"
-							{series}
-							seriesLayout="stack"
+							series={activeSeries}
+							seriesLayout={chartMode === 'tokens' ? 'stack' : 'group'}
 							props={{ xAxis: { format: (d: string) => d.slice(5), ticks: 8 } }}
 						>
 							{#snippet tooltip()}
@@ -336,13 +425,11 @@
 									<span
 										class={cn(
 											'font-mono text-xs tabular-nums',
-											f.label === 'Total'
-												? 'font-semibold text-foreground'
-												: 'text-muted-foreground'
+											f.emphasize ? 'font-semibold text-foreground' : 'text-muted-foreground'
 										)}
-										title={count(f.value)}
+										title={f.title}
 									>
-										{f.label === 'Calls' ? count(f.value) : compact(f.value)}
+										{f.display}
 									</span>
 								</Rows.Cell>
 							{/each}
@@ -359,9 +446,21 @@
 					class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
 				>
 					<span>{breakdownCount(by, rows.length)}</span>
-					<span class="font-mono tabular-nums" title={count(rowsTotal)}>
-						{compact(rowsTotal)} tokens in total
-					</span>
+					<div class="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+						<span title={count(rowsTotal)}>{compact(rowsTotal)} tokens in total</span>
+						<span aria-hidden="true" class="text-border">·</span>
+						<span
+							title={totals.hasPriced
+								? totals.unpricedTokens > 0
+									? `Partial — excludes ${count(totals.unpricedTokens)} unpriced tokens (${formatUsdExact(totals.cost)})`
+									: formatUsdExact(totals.cost)
+								: undefined}
+						>
+							{totals.hasPriced
+								? `${formatUsd(totals.cost)}${totals.unpricedTokens > 0 ? '*' : ''}`
+								: '—'} est. cost
+						</span>
+					</div>
 				</Section.Footer>
 			{/if}
 		</Section.Root>
