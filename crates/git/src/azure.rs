@@ -1034,8 +1034,8 @@ impl GitProvider for AzureProvider {
         let status = match status {
             ThreadStatus::Active => "active",
             ThreadStatus::Fixed => "fixed",
-            ThreadStatus::WontFix => "wontFix",
-            ThreadStatus::ByDesign => "byDesign",
+            // The Azure PR UI no longer offers "By design" and shows `byDesign` as Unknown.
+            ThreadStatus::WontFix | ThreadStatus::ByDesign => "wontFix",
         };
         self.send(self.patch(&url).json(&json!({ "status": status })))
             .await?;

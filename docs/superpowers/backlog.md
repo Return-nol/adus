@@ -138,3 +138,9 @@ Cause unknown: harness or model. Kodus has not been run on Sonnet 5.5 here, so t
 - Verifier: dropped-quote count is a `debug!` log, not a `trace.rs` event; the system prompt never names `search_requirements` (check usage in a live trace); a stray U+001E in untrusted PR text moves the cache split (cache hit rate only); long unwrapped rustdoc on `build_user_prompt`; `review_stages` has 8 parameters
 - Tests/hygiene: `brief_key_changes_with_input_and_version` never changes the version; DB settings round-trip uses the default `requirements_context = true`; `test_support::msg_text` returns only the first part; `gemini::wire_contents` is `pub(crate)` only for an OpenAI test
 - Web: Settings switch help text lacks `aria-describedby`
+
+## Azure thread reply fixes (plan 2026-12-08-azure-thread-reply-fixes, final review 2026-12-08)
+
+- `learn.rs` curator prompt: for a thread Adus closed as by design, Azure `status` is now `"wontFix"` next to `adus_finding.outcome: "by_design"`; omit `status` when `thread.adus` is present, or state that the Adus outcome wins
+- Worker: a busy `PrComment` / `ThreadReply` logs `pr_busy` at info and re-queues every 5 s (about 360 times during a 30 min review); drop to `debug` for comment jobs if logs get noisy. An API reply in a human thread now costs one `get_thread` call in `help_reply`
+- Not verified against live Azure: whether comment edits fire `ms.vss-code.git-pullrequest-comment-event` (an edited `@adudu <unknown>` reply in a human thread would get the help text again, as UI replies already did)
