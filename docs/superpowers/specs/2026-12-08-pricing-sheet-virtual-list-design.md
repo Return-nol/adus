@@ -1,6 +1,6 @@
 # Model pricing sheet: virtual list
 
-Date: 2026-12-08 · Status: approved
+Date: 2026-12-08 · Status: implemented
 
 ## Why
 
