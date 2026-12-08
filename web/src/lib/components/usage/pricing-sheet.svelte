@@ -44,10 +44,10 @@
 	let saving = $state(false);
 	let formError = $state('');
 	let modelId = $state('');
-	let inputPerM = $state('');
-	let outputPerM = $state('');
-	let cacheReadPerM = $state('');
-	let cacheWritePerM = $state('');
+	let inputPerM = $state<number | null>(null);
+	let outputPerM = $state<number | null>(null);
+	let cacheReadPerM = $state<number | null>(null);
+	let cacheWritePerM = $state<number | null>(null);
 
 	const syncDateFmt = new Intl.DateTimeFormat('en-US', {
 		dateStyle: 'medium',
@@ -93,6 +93,7 @@
 	});
 
 	let wasOpen = false;
+	let loadSeq = 0;
 	$effect(() => {
 		if (open && !wasOpen) {
 			void loadCatalog();
@@ -101,14 +102,18 @@
 	});
 
 	async function loadCatalog() {
+		const seq = ++loadSeq;
 		loading = true;
 		loadError = '';
 		try {
-			catalog = await api<PricingCatalog>('GET', '/usage/pricing');
+			const next = await api<PricingCatalog>('GET', '/usage/pricing');
+			if (seq !== loadSeq) return;
+			catalog = next;
 		} catch (e) {
+			if (seq !== loadSeq) return;
 			loadError = errorMessage(e);
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 
@@ -138,10 +143,10 @@
 	function openAddForm() {
 		editingExisting = false;
 		modelId = '';
-		inputPerM = '';
-		outputPerM = '';
-		cacheReadPerM = '';
-		cacheWritePerM = '';
+		inputPerM = null;
+		outputPerM = null;
+		cacheReadPerM = null;
+		cacheWritePerM = null;
 		formError = '';
 		formOpen = true;
 	}
@@ -149,38 +154,36 @@
 	function openEditForm(item: PricingItem) {
 		editingExisting = true;
 		modelId = item.model_id;
-		inputPerM = item.effective ? String(item.effective.input_per_m) : '';
-		outputPerM = item.effective ? String(item.effective.output_per_m) : '';
-		cacheReadPerM =
-			item.effective?.cache_read_per_m != null ? String(item.effective.cache_read_per_m) : '';
-		cacheWritePerM =
-			item.effective?.cache_write_per_m != null ? String(item.effective.cache_write_per_m) : '';
+		inputPerM = item.effective ? item.effective.input_per_m : null;
+		outputPerM = item.effective ? item.effective.output_per_m : null;
+		cacheReadPerM = item.effective?.cache_read_per_m ?? null;
+		cacheWritePerM = item.effective?.cache_write_per_m ?? null;
 		formError = '';
 		formOpen = true;
 	}
 
-	function parseRequiredRate(raw: string, label: string): number | string {
-		const trimmed = raw.trim();
-		if (!trimmed) return `${label} rate is required.`;
-		const n = Number(trimmed);
-		if (!Number.isFinite(n) || n < 0 || n > 10_000) {
+	function parseRequiredRate(value: number | null | undefined, label: string): number | string {
+		if (value === null || value === undefined) return `${label} rate is required.`;
+		if (!Number.isFinite(value) || value < 0 || value > 10_000) {
 			return `${label} rate must be a number between 0 and 10,000.`;
 		}
-		return n;
+		return value;
 	}
 
-	function parseOptionalRate(raw: string, label: string): number | null | string {
-		const trimmed = raw.trim();
-		if (!trimmed) return null;
-		const n = Number(trimmed);
-		if (!Number.isFinite(n) || n < 0 || n > 10_000) {
+	function parseOptionalRate(
+		value: number | null | undefined,
+		label: string
+	): number | null | string {
+		if (value === null || value === undefined) return null;
+		if (!Number.isFinite(value) || value < 0 || value > 10_000) {
 			return `${label} rate must be a number between 0 and 10,000.`;
 		}
-		return n;
+		return value;
 	}
 
 	async function submitRate(event: SubmitEvent) {
 		event.preventDefault();
+		if (saving) return;
 		formError = '';
 
 		const cleanId = modelId.trim();
