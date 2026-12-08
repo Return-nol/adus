@@ -1,6 +1,6 @@
 # Estimated cost on Token usage
 
-Date: 2026-12-08 · Status: proposed
+Date: 2026-12-08 · Status: implemented
 
 > Supersedes the `"USD cost calculation are out of scope"` clause in [SPEC.md](../../SPEC.md) §1 once implemented.
 

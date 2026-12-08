@@ -88,7 +88,7 @@ Dependencies across the Rust workspace are strictly acyclic:
 
 ```text
 crates/core     Config, AES-256-GCM Cipher, default ignore globs, shared domain types (ReviewMode, Job, normalize_path)
-crates/db       sqlx Postgres pool + embedded migrations (0001..0013); users, sessions, connections, repositories, ai, settings, usage, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
+crates/db       sqlx Postgres pool + embedded migrations (0001..0014); users, sessions, connections, repositories, ai, settings, usage, pricing, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
 crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utilities (commentable_lines, commentable_hunks, unified_patch), GitHub & Azure clients
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
