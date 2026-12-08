@@ -54,7 +54,9 @@
 	let sheetOpen = $state(false);
 
 	const pages = $derived(Math.max(1, Math.ceil(total / PER_PAGE)));
-	const filtered = $derived(repoFilter !== ALL || statusFilter !== ALL || hideSkipped);
+	const filtered = $derived(
+		repoFilter !== ALL || statusFilter !== ALL || (hideSkipped && skipped > 0)
+	);
 	const repoLabel = $derived(
 		repos.find((r) => r.id === repoFilter)?.display_name ?? 'All repositories'
 	);
@@ -71,7 +73,8 @@
 	const goTo = (next: number) => setParams({ page: String(next) });
 
 	function resetFilters() {
-		setFilter({ repo: null, status: null, hide_skipped: null });
+		const onlyHidingSkipped = repoFilter === ALL && statusFilter === ALL && hideSkipped;
+		setFilter({ repo: null, status: null, hide_skipped: onlyHidingSkipped ? 'false' : null });
 	}
 
 	const stop = (r: Review) =>
@@ -155,7 +158,7 @@
 							size="sm"
 							disabled={statusFilter !== ALL}
 							bind:checked={
-								() => hideSkipped, (v) => setFilter({ hide_skipped: v ? 'true' : null })
+								() => hideSkipped, (v) => setFilter({ hide_skipped: v ? null : 'false' })
 							}
 						/>
 						<span class="text-[12.5px] font-medium text-foreground">Hide skipped</span>
@@ -271,15 +274,19 @@
 						</Rows.Cell>
 						<Rows.Cell label="Tokens" class="@4xl:justify-end">
 							{#if tokens > 0}
-								<span
-									class="font-mono text-[11.5px] whitespace-nowrap tabular-nums"
+								<div
+									class="flex flex-col font-mono text-[11.5px] leading-tight whitespace-nowrap tabular-nums @4xl:items-end"
 									title={`Input ${count(r.input_tokens)} · Output ${count(r.output_tokens)}`}
 								>
-									<span class="font-medium">{compact(r.input_tokens)}</span>
-									<span class="text-muted-foreground">in ·</span>
-									{compact(r.output_tokens)}
-									<span class="text-muted-foreground">out</span>
-								</span>
+									<span>
+										<span class="font-medium">{compact(r.input_tokens)}</span>
+										<span class="text-muted-foreground">in</span>
+									</span>
+									<span>
+										{compact(r.output_tokens)}
+										<span class="text-muted-foreground">out</span>
+									</span>
+								</div>
 							{:else}
 								<span class="text-xs text-muted-foreground">—</span>
 							{/if}

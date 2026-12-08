@@ -14,7 +14,7 @@ export const load: PageLoad = async ({ depends, fetch, url }) => {
 	const filters = {
 		repo: repos.some((r) => r.id === repo) ? repo : null,
 		status: oneOf(q.get('status'), reviewStatuses),
-		hideSkipped: q.get('hide_skipped') === 'true',
+		hideSkipped: q.get('hide_skipped') !== 'false',
 		page: positiveInt(q.get('page'), 1)
 	};
 	const params = new URLSearchParams({ page: String(filters.page), per_page: String(PER_PAGE) });

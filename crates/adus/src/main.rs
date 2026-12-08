@@ -148,6 +148,7 @@ async fn build_state(
         chat,
         doctor: DoctorCache::default(),
         plugins,
+        pricing: adus_server::pricing::PricingSync::default(),
     })
 }
 
