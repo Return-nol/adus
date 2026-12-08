@@ -370,7 +370,17 @@ async fn lock_busy_requeues_without_consuming_attempt() {
         thread_id: "5".into(),
         comment_id: "2".into(),
     };
-    for job in [comment, reply] {
+    let learn = Job::LearnPr {
+        repository_id,
+        pr_number: 4,
+    };
+    // Comment jobs retry sooner, so they run before a review waiting on the same PR.
+    for (job, due) in [
+        (comment, 5.0),
+        (reply, 5.0),
+        (review_job(repository_id, 4), 30.0),
+        (learn, 30.0),
+    ] {
         let (queue, prefix) = new_queue().await;
         let held = queue
             .try_lock(&format!("pr:{repository_id}:4"), Duration::from_secs(60))
@@ -389,7 +399,10 @@ async fn lock_busy_requeues_without_consuming_attempt() {
         assert_eq!(retries.len(), 1);
         let (attempt, due_in) = retries[0];
         assert_eq!(attempt, 3);
-        assert!((29.0..=30.5).contains(&due_in), "due in {due_in}s");
+        assert!(
+            (due - 1.0..=due + 0.5).contains(&due_in),
+            "{job:?} due in {due_in}s"
+        );
         assert_eq!(stream_len(&format!("{prefix}:jobs")).await, 0);
         // Lock milik pihak lain tidak disentuh.
         assert!(lock_exists(&prefix, repository_id, 4).await);

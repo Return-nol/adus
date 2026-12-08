@@ -34,6 +34,9 @@ const _: () = assert!(JOB_TIMEOUT.as_secs() < RECLAIM_IDLE.as_secs());
 const _: () = assert!(JOB_TIMEOUT.as_secs() < reviews::STALE_AFTER.as_secs());
 /// Jeda sebelum mencoba lagi job yang PR-nya sedang dikerjakan worker lain.
 const LOCK_BUSY_DELAY: Duration = Duration::from_secs(30);
+/// Jeda yang lebih pendek untuk komentar dan balasan thread, supaya saat lock lepas mereka
+/// jalan sebelum review lain yang menunggu PR yang sama.
+const LOCK_BUSY_DELAY_COMMENT: Duration = Duration::from_secs(5);
 const NEXT_BLOCK: Duration = Duration::from_secs(5);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 const PROMOTE_EVERY: Duration = Duration::from_secs(1);
@@ -212,10 +215,13 @@ pub async fn handle_delivery(
     async {
         let Some(token) = queue.try_lock(&lock_key, LOCK_TTL).await? else {
             // PR sedang dikerjakan worker lain: coba lagi nanti tanpa menambah attempt.
-            tracing::info!(outcome = "pr_busy", "pull request busy; retrying in 30 s");
-            return queue
-                .retry(&delivery, delivery.attempt, LOCK_BUSY_DELAY)
-                .await;
+            let delay = busy_delay(&delivery.job);
+            tracing::info!(
+                outcome = "pr_busy",
+                retry_in_s = delay.as_secs(),
+                "pull request busy; retrying"
+            );
+            return queue.retry(&delivery, delivery.attempt, delay).await;
         };
         // Job jalan di task sendiri: panic hanya menggagalkan job ini, bukan worker-nya.
         let (job_queue, job) = (queue.clone(), delivery.job.clone());
@@ -285,5 +291,13 @@ async fn send_heartbeats(name: String, queue: Queue, shutdown: CancellationToken
         if let Err(err) = queue.heartbeat(&name).await {
             tracing::warn!(worker = %name, error = %err, "could not send heartbeat");
         }
+    }
+}
+
+/// Jeda retry saat PR sibuk: komentar dan balasan thread lebih cepat dari review.
+fn busy_delay(job: &Job) -> Duration {
+    match job {
+        Job::PrComment { .. } | Job::ThreadReply { .. } => LOCK_BUSY_DELAY_COMMENT,
+        Job::ReviewPr { .. } | Job::LearnPr { .. } => LOCK_BUSY_DELAY,
     }
 }
