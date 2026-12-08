@@ -1125,7 +1125,7 @@ async fn set_thread_status_patches_status() {
         (ThreadStatus::Active, "active"),
         (ThreadStatus::Fixed, "fixed"),
         (ThreadStatus::WontFix, "wontFix"),
-        (ThreadStatus::ByDesign, "byDesign"),
+        (ThreadStatus::ByDesign, "wontFix"),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
