@@ -80,6 +80,30 @@ pub struct UsageBreakdown {
     pub calls: i64,
 }
 
+#[derive(Debug, FromRow)]
+pub struct DailyModelUsage {
+    pub date: NaiveDate,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: i64,
+    pub failed_calls: i64,
+}
+
+#[derive(Debug, FromRow)]
+pub struct BreakdownModelUsage {
+    pub id: Option<Uuid>,
+    pub label: String,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub calls: i64,
+}
+
 /// Rentang hari UTC `from..=to` sebagai kondisi `created_at` (memakai indeks `created_at`).
 /// `$1`/`$2` = tanggal awal/akhir.
 const IN_RANGE: &str = "u.created_at >= ($1::date)::timestamp AT TIME ZONE 'UTC' \
@@ -107,16 +131,9 @@ pub async fn daily(pool: &PgPool, from: NaiveDate, to: NaiveDate) -> Result<Vec<
     .await
 }
 
-/// Total per repo/provider/key/model, token terbanyak dulu. Baris yang FK-nya sudah dihapus
-/// (di-NULL-kan) dilabeli "(deleted)".
-pub async fn breakdown(
-    pool: &PgPool,
-    by: BreakdownBy,
-    from: NaiveDate,
-    to: NaiveDate,
-) -> Result<Vec<UsageBreakdown>> {
+fn breakdown_parts(by: BreakdownBy) -> (&'static str, String, &'static str) {
     // Potongan SQL ini tetap (dari enum), bukan input pengguna.
-    let (id, label, join) = match by {
+    match by {
         BreakdownBy::Repository => (
             "u.repository_id",
             format!(
@@ -136,7 +153,18 @@ pub async fn breakdown(
             "LEFT JOIN ai_keys k ON k.id = u.key_id",
         ),
         BreakdownBy::Model => ("NULL::uuid", "u.model".to_string(), ""),
-    };
+    }
+}
+
+/// Total per repo/provider/key/model, token terbanyak dulu. Baris yang FK-nya sudah dihapus
+/// (di-NULL-kan) dilabeli "(deleted)".
+pub async fn breakdown(
+    pool: &PgPool,
+    by: BreakdownBy,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<UsageBreakdown>> {
+    let (id, label, join) = breakdown_parts(by);
     sqlx::query_as(&format!(
         "SELECT {id} AS id, {label} AS label, \
                 COALESCE(SUM(u.input_tokens), 0)::bigint AS input_tokens, \
@@ -150,6 +178,71 @@ pub async fn breakdown(
     ))
     .bind(from)
     .bind(to)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn daily_by_model(
+    pool: &PgPool,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<DailyModelUsage>> {
+    sqlx::query_as(&format!(
+        "SELECT (u.created_at AT TIME ZONE 'UTC')::date AS date, \
+                u.model, \
+                COALESCE(SUM(u.input_tokens), 0)::bigint AS input_tokens, \
+                COALESCE(SUM(u.output_tokens), 0)::bigint AS output_tokens, \
+                COALESCE(SUM(u.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
+                COALESCE(SUM(u.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
+                COUNT(*) AS calls, \
+                COUNT(*) FILTER (WHERE NOT u.success) AS failed_calls \
+         FROM llm_usage u WHERE {IN_RANGE} \
+         GROUP BY 1, 2 \
+         ORDER BY 1, 2"
+    ))
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn breakdown_by_model(
+    pool: &PgPool,
+    by: BreakdownBy,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<BreakdownModelUsage>> {
+    let (id, label, join) = breakdown_parts(by);
+    sqlx::query_as(&format!(
+        "SELECT {id} AS id, {label} AS label, u.model, \
+                COALESCE(SUM(u.input_tokens), 0)::bigint AS input_tokens, \
+                COALESCE(SUM(u.output_tokens), 0)::bigint AS output_tokens, \
+                COALESCE(SUM(u.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
+                COALESCE(SUM(u.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
+                COUNT(*) AS calls \
+         FROM llm_usage u {join} WHERE {IN_RANGE} \
+         GROUP BY 1, 2, 3 \
+         ORDER BY SUM(u.input_tokens + u.output_tokens) DESC, 2, 3"
+    ))
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn used_models(pool: &PgPool) -> Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT model FROM ( \
+             SELECT model FROM llm_usage WHERE btrim(model) <> '' \
+             UNION \
+             SELECT primary_model AS model FROM ai_providers \
+             WHERE primary_model IS NOT NULL AND btrim(primary_model) <> '' \
+             UNION \
+             SELECT fast_model AS model FROM ai_providers \
+             WHERE fast_model IS NOT NULL AND btrim(fast_model) <> '' \
+         ) m \
+         ORDER BY model",
+    )
     .fetch_all(pool)
     .await
 }

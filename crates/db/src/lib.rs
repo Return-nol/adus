@@ -6,6 +6,7 @@ pub mod ignore;
 pub mod learning_runs;
 pub mod memories;
 pub mod plugins;
+pub mod pricing;
 pub mod repositories;
 pub mod requirement_briefs;
 pub mod review_threads;
