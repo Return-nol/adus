@@ -35,6 +35,7 @@ const INPUT_TOKENS_RANGE: RangeInclusive<i32> = 0..=100_000_000;
 const THREAD_REPLIES_RANGE: RangeInclusive<i32> = 0..=100;
 const VALIDATE_THREADS_RANGE: RangeInclusive<i32> = 0..=100;
 const LEARNED_PER_PR_RANGE: RangeInclusive<i32> = 1..=50;
+const REASONING_TOKENS_RANGE: RangeInclusive<i32> = 1024..=200_000;
 const MAX_KEYWORD_LEN: usize = 100;
 const MAX_KEYWORDS: usize = 500;
 const MAX_TEST_PATH_LEN: usize = 1000;
@@ -57,6 +58,8 @@ struct SettingsJson {
     max_learned_per_pr: i32,
     curator_effort: String,
     requirements_context: bool,
+    /// `null` = default, 0 = unlimited, N = custom.
+    reasoning_max_tokens: Option<i32>,
 }
 
 impl From<Settings> for SettingsJson {
@@ -76,6 +79,7 @@ impl From<Settings> for SettingsJson {
             max_learned_per_pr: s.max_learned_per_pr,
             curator_effort: s.curator_effort,
             requirements_context: s.requirements_context,
+            reasoning_max_tokens: s.reasoning_max_tokens,
         }
     }
 }
@@ -106,6 +110,9 @@ struct SettingsBody {
     curator_effort: Option<String>,
     /// Tidak ada = biarkan.
     requirements_context: Option<bool>,
+    /// Tidak ada = biarkan; `null` = bawaan; 0 = tanpa batas; N = batas sendiri.
+    #[serde(default, deserialize_with = "present_or_null")]
+    reasoning_max_tokens: Option<Option<i32>>,
 }
 
 impl From<IgnoreError> for ApiError {
@@ -212,6 +219,14 @@ async fn replace(
             "curator_effort must be low, medium or high",
         ));
     }
+    if let Some(Some(tokens)) = body.reasoning_max_tokens
+        && tokens != 0
+        && !REASONING_TOKENS_RANGE.contains(&tokens)
+    {
+        return Err(ApiError::validation(
+            "reasoning_max_tokens must be 0 (unlimited) or between 1024 and 200000",
+        ));
+    }
     if let Some(provider_id) = body.default_provider_id
         && ai::get_provider(&state.db, provider_id).await?.is_none()
     {
@@ -259,7 +274,9 @@ async fn replace(
         requirements_context: body
             .requirements_context
             .unwrap_or(current.requirements_context),
-        reasoning_max_tokens: current.reasoning_max_tokens,
+        reasoning_max_tokens: body
+            .reasoning_max_tokens
+            .unwrap_or(current.reasoning_max_tokens),
     };
     Ok(Json(settings::update(&state.db, &new).await?.into()))
 }

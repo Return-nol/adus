@@ -189,6 +189,40 @@ async fn update_settings_validates_small_pr_max_lines_and_max_review_input_token
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn reasoning_max_tokens_put_and_validate(pool: PgPool) {
+    let (app, _git) = app_and_git(pool).await;
+    let admin = setup_admin(&app).await;
+    assert_eq!(
+        read_settings(&app, &admin).await["reasoning_max_tokens"],
+        Value::Null
+    );
+
+    // Custom, then omitted (keeps it), unlimited, and back to default.
+    for (extra, expected) in [
+        (json!({ "reasoning_max_tokens": 48_000 }), json!(48_000)),
+        (json!({}), json!(48_000)),
+        (json!({ "reasoning_max_tokens": 0 }), json!(0)),
+        (json!({ "reasoning_max_tokens": null }), Value::Null),
+        (json!({ "reasoning_max_tokens": 1024 }), json!(1024)),
+        (json!({ "reasoning_max_tokens": 200_000 }), json!(200_000)),
+    ] {
+        let reply = put_settings(&app, &admin, extra.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{extra}");
+        assert_eq!(reply.body["reasoning_max_tokens"], expected, "{extra}");
+    }
+
+    for bad in [-1, 500, 1023, 200_001, 300_000] {
+        let reply = put_settings(&app, &admin, json!({ "reasoning_max_tokens": bad })).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert_eq!(reply.body["error"]["code"], "validation_error");
+    }
+    assert_eq!(
+        read_settings(&app, &admin).await["reasoning_max_tokens"],
+        200_000
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn settings_validate_thread_limits(pool: PgPool) {
     let (app, _git) = app_and_git(pool).await;
     let admin = setup_admin(&app).await;
