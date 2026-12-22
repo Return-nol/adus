@@ -348,24 +348,28 @@ mod tests {
     #[test]
     fn thinking_config_maps_levels_and_budget_reserves() {
         assert_eq!(
-            thinking_config("gemini-3-flash-preview", ReasoningEffort::Low),
+            thinking_config("gemini-3-flash-preview", ReasoningEffort::Low, Some(0)),
             json!({"thinkingLevel": "LOW"})
         );
         assert_eq!(
-            thinking_config("gemini-3-flash-preview", ReasoningEffort::Medium),
+            thinking_config("gemini-3-flash-preview", ReasoningEffort::Medium, Some(0)),
             json!({"thinkingLevel": "MEDIUM"})
         );
         assert_eq!(
-            thinking_config("gemini-3-pro-preview", ReasoningEffort::Medium),
+            thinking_config("gemini-3-pro-preview", ReasoningEffort::Medium, Some(0)),
             json!({"thinkingLevel": "HIGH"})
         );
         assert_eq!(
-            thinking_config("gemini-3.1-pro-preview", ReasoningEffort::High),
+            thinking_config("gemini-3.1-pro-preview", ReasoningEffort::High, Some(0)),
             json!({"thinkingLevel": "HIGH"})
         );
         assert_eq!(
-            thinking_config("gemini-2.5-flash", ReasoningEffort::High),
+            thinking_config("gemini-2.5-flash", ReasoningEffort::High, Some(23_000)),
             json!({"thinkingBudget": 23_000})
+        );
+        assert_eq!(
+            thinking_config("gemini-2.5-flash", ReasoningEffort::High, None),
+            json!({"thinkingBudget": -1})
         );
     }
 }
