@@ -259,6 +259,7 @@ async fn replace(
         requirements_context: body
             .requirements_context
             .unwrap_or(current.requirements_context),
+        reasoning_max_tokens: current.reasoning_max_tokens,
     };
     Ok(Json(settings::update(&state.db, &new).await?.into()))
 }

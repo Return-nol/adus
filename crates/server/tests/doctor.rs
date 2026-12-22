@@ -66,6 +66,7 @@ async fn healthy_world(pool: PgPool) -> World {
             max_learned_per_pr: 10,
             curator_effort: "medium".into(),
             requirements_context: true,
+            reasoning_max_tokens: None,
         },
     )
     .await
