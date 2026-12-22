@@ -88,7 +88,7 @@ Dependencies across the Rust workspace are strictly acyclic:
 
 ```text
 crates/core     Config, AES-256-GCM Cipher, default ignore globs, shared domain types (ReviewMode, Job, normalize_path)
-crates/db       sqlx Postgres pool + embedded migrations (0001..0014); users, sessions, connections, repositories, ai, settings, usage, pricing, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
+crates/db       sqlx Postgres pool + embedded migrations (0001..0015); users, sessions, connections, repositories, ai, settings, usage, pricing, reviews, review_threads, rules, memories, learning_runs, plugins, requirement_briefs
 crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utilities (commentable_lines, commentable_hunks, unified_patch), GitHub & Azure clients
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
@@ -204,11 +204,11 @@ Within each review run (`start = Instant::now()` in `Engine::run`), stage deadli
   - `Transient` (5xx / timeout / transport) -> tries next key.
   - `Invalid`, `ToolsUnsupported`, `ContextOverflow` -> returned immediately without penalizing key health.
 - **Reasoning Effort & Reserves:**
-  - `ReasoningEffort::{Low, Medium, High}` adds an output token reserve (`4,096` / `12,000` / `23,000`) to `max_tokens` and bumps per-request HTTP timeout from `120 s` to `300 s`.
+  - `ReasoningEffort::{Low, Medium, High}` adds an output token reserve (`4,096` / `12,000` / `23,000` by default) to `max_tokens` and bumps per-request HTTP timeout from `120 s` to `300 s`. The global `settings.reasoning_max_tokens`, read by `LlmRouter` on each call, can replace High's reserve with a custom `N` (Low/Medium capped at `N`) or lift the cap (Unlimited; Anthropic keeps the default reserve).
   - **Anthropic:** `claude-*` <= 4.5 uses `thinking: {"type": "enabled", "budget_tokens": reserve}`; 4.6+ uses `thinking: {"type": "adaptive", "display": "summarized"}` and `output_config: {"effort": ...}`. Claude Fable / Opus 5+ / Sonnet 5.5+ opt into `anthropic-beta: server-side-fallback-2026-07-01` (`fallbacks: "default"`), discarding any content blocks emitted before a `fallback` switch block. Safety refusals (`stop_reason: "refusal"`) fail as `Invalid`.
   - **Gemini:** 3+/4+ models receive `thinkingConfig.thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`); older/unversioned models receive `thinkingBudget`. Thought signatures are preserved in `provider_meta`.
   - **OpenRouter:** `OpenAiClient` detects `openrouter.ai` / `*.openrouter.ai` hosts and sends `reasoning: {"effort": ...}` + `provider: {"require_parameters": true}`, retrying once without `require_parameters` on `"no endpoints found"`.
-  - **Effort Fallback:** If a non-404 `Invalid` response indicates unsupported reasoning parameters or token-cap overflow while `effort` is set, the client transparently retries once with `effort: None`.
+  - **Effort Fallback:** If a non-404 `Invalid` response indicates unsupported reasoning parameters or token-cap overflow, or the model exhausted the cap while reasoning, while `effort` is set, the client transparently retries once with `effort: None`.
 - **Prompt Caching:** Anthropic places up to 4 `cache_control: {"type": "ephemeral"}` breakpoints (system prompt, last tool definition, last block of latest user/tool message). The Verifier also puts a breakpoint at the end of its PR-wide user-prompt prefix (the `CACHE_BREAK` marker, U+001E, which the client splits on and strips from the wire text), so every candidate of a review shares the cached `<pr_manifest>` / `<requirements>` prefix. Both Finder and Verifier keep static system prefixes and append-only message histories so prefix caching remains intact across steps and Synthesis Rescue.
 - **Usage Accounting:** Every call writes a row to `llm_usage` (`input_tokens` normalized across providers to include `cache_read_tokens` + `cache_write_tokens`, plus `output_tokens`, `latency_ms`, `success`, `error_kind`).
 

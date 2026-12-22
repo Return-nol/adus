@@ -1,6 +1,6 @@
 # Reasoning token limit setting and reasoning-exhausted fallback
 
-Date: 2026-12-22 · Status: approved
+Date: 2026-12-22 · Status: implemented
 
 ## Why
 
