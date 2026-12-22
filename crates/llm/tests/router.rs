@@ -5,8 +5,9 @@ use std::time::Duration;
 use adus_core::crypto::{Cipher, last4};
 use adus_core::types::ProviderKind;
 use adus_db::ai::{self, AiKey, AiKeyStatus, AiProvider};
+use adus_db::settings;
 use adus_llm::router::{ChatError, ChatService, LlmRouter, UsageContext};
-use adus_llm::{ChatRequest, ChatResponse, LlmClient, LlmError, StopReason};
+use adus_llm::{ChatRequest, ChatResponse, LlmClient, LlmError, ReasoningLimit, StopReason};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -19,6 +20,7 @@ const SECRET_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 struct Fake {
     scripts: Mutex<HashMap<String, VecDeque<Result<ChatResponse, LlmError>>>>,
     calls: Mutex<Vec<String>>,
+    limits: Mutex<Vec<ReasoningLimit>>,
 }
 
 impl Fake {
@@ -39,7 +41,8 @@ struct SharedFake(Arc<Fake>);
 
 #[async_trait]
 impl LlmClient for SharedFake {
-    async fn chat(&self, api_key: &str, _req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+    async fn chat(&self, api_key: &str, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+        self.0.limits.lock().unwrap().push(req.reasoning_limit);
         self.0.calls.lock().unwrap().push(api_key.to_string());
         let next = self
             .0
@@ -684,4 +687,25 @@ async fn deleting_key_and_provider_keeps_usage_history(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!((key_id, provider_id), (None, None));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn router_applies_reasoning_setting(pool: PgPool) {
+    let s = setup(&pool, ProviderKind::Openai, 1).await;
+    let mut new = settings::get(&pool).await.unwrap();
+    new.reasoning_max_tokens = Some(0);
+    settings::update(&pool, &new).await.unwrap();
+    chat(&s).await.unwrap();
+
+    // An unreadable setting must not fail the call.
+    sqlx::query("DELETE FROM settings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    chat(&s).await.unwrap();
+
+    assert_eq!(
+        *s.fake.limits.lock().unwrap(),
+        [ReasoningLimit::Unlimited, ReasoningLimit::Default]
+    );
 }

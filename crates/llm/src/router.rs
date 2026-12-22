@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use adus_core::crypto::Cipher;
 use adus_core::types::ProviderKind;
 use adus_db::ai::{self, AiKey, AiKeyStatus};
+use adus_db::settings;
 use adus_db::usage::{self, NewUsage};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{ChatRequest, ChatResponse, LlmClient, LlmError, client_for};
+use crate::{ChatRequest, ChatResponse, LlmClient, LlmError, ReasoningLimit, client_for};
 
 /// Cooldown bila provider tidak menyebut `Retry-After`.
 const DEFAULT_COOLDOWN: Duration = Duration::from_secs(60);
@@ -169,7 +170,7 @@ impl ChatService for LlmRouter {
     async fn chat(
         &self,
         provider_id: Uuid,
-        req: ChatRequest,
+        mut req: ChatRequest,
         ctx: UsageContext,
     ) -> Result<ChatResponse, ChatError> {
         let now = Utc::now();
@@ -185,6 +186,13 @@ impl ChatService for LlmRouter {
             return Err(self.why_no_candidates(provider_id, now).await);
         }
         let client = (self.make_client)(provider.kind, provider.base_url.as_deref());
+        req.reasoning_limit = match settings::get(&self.db).await {
+            Ok(s) => ReasoningLimit::from_setting(s.reasoning_max_tokens),
+            Err(e) => {
+                tracing::warn!(error = %e, "read settings; using the default reasoning limit");
+                ReasoningLimit::Default
+            }
+        };
 
         // Cooldown terpendek di antara key yang kena rate limit pada panggilan ini.
         let mut soonest: Option<Duration> = None;

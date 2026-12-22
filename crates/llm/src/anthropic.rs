@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::types::{
     AssistantPart, ChatRequest, ChatResponse, LlmClient, LlmError, Message, ReasoningEffort,
-    StopReason, ToolCall, UserPart, chat_with_effort_fallback, decode, key_header,
+    ReasoningLimit, StopReason, ToolCall, UserPart, chat_with_effort_fallback, decode, key_header,
     normalize_model_ids, request_timeout, send,
 };
 
@@ -145,10 +145,13 @@ impl AnthropicClient {
         req: &ChatRequest,
         effort: Option<ReasoningEffort>,
     ) -> Result<ChatResponse, LlmError> {
-        let max_tokens = match effort {
-            Some(e) => req.max_tokens.saturating_add(e.output_reserve()),
-            None => req.max_tokens,
+        // Anthropic always needs a cap, so unlimited means the default reserve.
+        let limit = match req.reasoning_limit {
+            ReasoningLimit::Unlimited => ReasoningLimit::Default,
+            limit => limit,
         };
+        let reserve = effort.and_then(|e| e.output_reserve(limit));
+        let max_tokens = req.max_tokens.saturating_add(reserve.unwrap_or(0));
         let mut body = json!({
             "model": req.model,
             "max_tokens": max_tokens,
@@ -160,7 +163,7 @@ impl AnthropicClient {
                 body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
                 body["output_config"] = json!({"effort": e.as_str()});
             } else {
-                body["thinking"] = json!({"type": "enabled", "budget_tokens": e.output_reserve()});
+                body["thinking"] = json!({"type": "enabled", "budget_tokens": reserve});
             }
         }
         // At most four cache breakpoints, the API's limit: system, last tool, and in the messages

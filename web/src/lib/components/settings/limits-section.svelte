@@ -1,6 +1,8 @@
 <script lang="ts">
 	import NumberField from '#lib/components/number-field.svelte';
 	import * as Section from '#lib/components/section/index.js';
+	import SegmentedControl from '#lib/components/segmented-control.svelte';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { numberFields as f, type SettingsErrors, type SettingsForm } from './form.js';
 
 	let { form = $bindable(), errors }: { form: SettingsForm; errors: SettingsErrors } = $props();
@@ -43,6 +45,29 @@
 					and the review posts what it has. 0 = no limit.
 				{/snippet}
 			</NumberField>
+			<div class="grid min-w-0 content-start gap-2">
+				<Label>Reasoning token limit</Label>
+				<SegmentedControl
+					bind:value={form.reasoningMode}
+					aria-label="Reasoning token limit"
+					options={[
+						{ value: 'default', label: 'Default' },
+						{ value: 'custom', label: 'Custom' },
+						{ value: 'unlimited', label: 'Unlimited' }
+					]}
+				/>
+				<p class="text-xs leading-relaxed text-muted-foreground">
+					Extra output tokens a reasoning model may spend thinking, on top of its answer. Unlimited
+					does not apply to Anthropic, which always needs a cap.
+				</p>
+				{#if form.reasoningMode === 'custom'}
+					<NumberField
+						{...f.reasoningMaxTokens}
+						error={errors.reasoningMaxTokens}
+						bind:value={form.reasoningMaxTokens}
+					/>
+				{/if}
+			</div>
 		</div>
 	</Section.Content>
 </Section.Root>

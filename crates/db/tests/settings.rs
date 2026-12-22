@@ -38,6 +38,7 @@ async fn settings_defaults_and_round_trip(pool: PgPool) {
         max_learned_per_pr: 1,
         curator_effort: "high".into(),
         requirements_context: true,
+        reasoning_max_tokens: None,
     };
     let saved = settings::update(&pool, &updated).await.unwrap();
     assert_eq!(saved, updated);
@@ -71,4 +72,18 @@ async fn deleting_default_provider_clears_default_provider_id(pool: PgPool) {
         settings::get(&pool).await.unwrap().default_provider_id,
         None
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn reasoning_max_tokens_round_trips(pool: PgPool) {
+    let mut current = settings::get(&pool).await.unwrap();
+    assert_eq!(current.reasoning_max_tokens, None);
+    for value in [Some(0), Some(48_000), None] {
+        current.reasoning_max_tokens = value;
+        let saved = settings::update(&pool, &current).await.unwrap();
+        assert_eq!(saved.reasoning_max_tokens, value);
+        assert_eq!(settings::get(&pool).await.unwrap(), saved);
+    }
+    current.reasoning_max_tokens = Some(500);
+    assert!(settings::update(&pool, &current).await.is_err());
 }

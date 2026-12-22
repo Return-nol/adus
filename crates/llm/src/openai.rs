@@ -152,9 +152,12 @@ impl OpenAiClient {
             "model": req.model,
             "messages": wire_messages(req),
         });
-        // Reasoning tokens count against the same cap: reserve room for them.
-        let reserve = effort.map_or(0, ReasoningEffort::output_reserve);
-        body[self.max_tokens_field] = req.max_tokens.saturating_add(reserve).into();
+        // Reasoning tokens count against the same cap: reserve room for them. Unlimited
+        // reasoning sends no cap at all.
+        let reserve = effort.map_or(Some(0), |e| e.output_reserve(req.reasoning_limit));
+        if let Some(reserve) = reserve {
+            body[self.max_tokens_field] = req.max_tokens.saturating_add(reserve).into();
+        }
         if let Some(e) = effort {
             if self.openrouter {
                 body["reasoning"] = json!({"effort": e.as_str()});

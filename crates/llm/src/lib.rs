@@ -12,7 +12,8 @@ use gemini::GeminiClient;
 use openai::OpenAiClient;
 pub use types::{
     AssistantPart, CACHE_BREAK, ChatRequest, ChatResponse, LlmClient, LlmError, Message,
-    ReasoningEffort, StopReason, ToolCall, ToolDef, ToolResult, UserPart, user_parts,
+    ReasoningEffort, ReasoningLimit, StopReason, ToolCall, ToolDef, ToolResult, UserPart,
+    user_parts,
 };
 
 /// Base URL bawaan tiap provider. `OpenaiCompatible` tidak punya (wajib diisi admin).

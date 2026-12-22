@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use adus_llm::{
     AssistantPart, ChatRequest, ChatResponse, LlmError, Message, ProviderKind, ReasoningEffort,
-    StopReason, ToolCall, ToolDef, ToolResult, UserPart, client_for,
+    ReasoningLimit, StopReason, ToolCall, ToolDef, ToolResult, UserPart, client_for,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, header, method, path};
@@ -1896,5 +1896,105 @@ async fn provider_meta_part_is_never_sent_to_anthropic_or_gemini() {
         let sent = sent_body(&meta_server).await;
 
         assert_eq!(sent, baseline, "{kind:?}");
+    }
+}
+
+fn high_effort(model: &str, limit: ReasoningLimit) -> ChatRequest {
+    let mut req = ChatRequest::text(model, "sys", "hi", 200).with_effort(ReasoningEffort::High);
+    req.reasoning_limit = limit;
+    req
+}
+
+#[tokio::test]
+async fn openai_compatible_reasoning_limit_sets_or_drops_the_cap() {
+    for (limit, expected) in [
+        (ReasoningLimit::Unlimited, None),
+        (ReasoningLimit::Max(48_000), Some(json!(200 + 48_000))),
+    ] {
+        let server = serve(
+            OPENAI_PATH,
+            ok(json!({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})),
+        )
+        .await;
+        let req = high_effort("m-1", limit);
+        chat_with(ProviderKind::OpenaiCompatible, &server, &req)
+            .await
+            .unwrap();
+        let body = sent_body(&server).await;
+        assert_eq!(body.get("max_tokens").cloned(), expected, "{limit:?}");
+    }
+}
+
+#[tokio::test]
+async fn gemini_unlimited_reasoning_drops_cap_and_uses_dynamic_budget() {
+    let server = serve(
+        GEMINI_PATH,
+        ok(json!({"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]})),
+    )
+    .await;
+    let req = high_effort("m-1", ReasoningLimit::Unlimited);
+    chat_with(ProviderKind::Gemini, &server, &req)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_body(&server).await["generationConfig"],
+        json!({"thinkingConfig": {"thinkingBudget": -1}})
+    );
+}
+
+#[tokio::test]
+async fn anthropic_unlimited_reasoning_keeps_the_default_reserve() {
+    let server = serve(
+        ANTHROPIC_PATH,
+        ok(json!({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"})),
+    )
+    .await;
+    let req = high_effort("m-1", ReasoningLimit::Unlimited);
+    chat_with(ProviderKind::Anthropic, &server, &req)
+        .await
+        .unwrap();
+    let body = sent_body(&server).await;
+    assert_eq!(body["max_tokens"], 200 + 23_000);
+    assert_eq!(body["thinking"]["budget_tokens"], 23_000);
+}
+
+#[tokio::test]
+async fn reasoning_exhausted_retries_without_reasoning() {
+    let exhausted = json!({"choices": [{
+        "message": {"content": "", "reasoning": "thinking..."},
+        "finish_reason": "length"
+    }]});
+    let recovered =
+        json!({"choices": [{"message": {"content": "recovered"}, "finish_reason": "stop"}]});
+    let error =
+        LlmError::Invalid("empty response: model exhausted max_tokens during reasoning".into());
+    // (second reply, expected result): a second exhaustion is returned, with no third call.
+    for (second, expected) in [
+        (recovered, Ok("recovered")),
+        (exhausted.clone(), Err(error)),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(OPENAI_PATH))
+            .respond_with(ok(exhausted.clone()))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(OPENAI_PATH))
+            .respond_with(ok(second))
+            .mount(&server)
+            .await;
+
+        let req = high_effort("m-1", ReasoningLimit::Default);
+        let got = chat_with(ProviderKind::OpenaiCompatible, &server, &req)
+            .await
+            .map(|r| r.text);
+        assert_eq!(got, expected.map(str::to_owned));
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let retry: Value = requests[1].body_json().unwrap();
+        assert!(retry.get("reasoning_effort").is_none() && retry.get("reasoning").is_none());
     }
 }
