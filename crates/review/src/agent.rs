@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use adus_llm::router::{ChatError, ChatService, UsageContext};
 use adus_llm::{
-    AssistantPart, ChatRequest, ChatResponse, Message, ReasoningEffort, ToolCall, ToolDef,
-    ToolResult,
+    AssistantPart, ChatRequest, ChatResponse, Message, ReasoningEffort, ReasoningLimit, ToolCall,
+    ToolDef, ToolResult,
 };
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -946,6 +946,7 @@ async fn request(
         tools,
         max_tokens: MAX_OUTPUT_TOKENS,
         effort: llm.effort,
+        reasoning_limit: ReasoningLimit::Default,
     };
     if *overflow_retried {
         return llm

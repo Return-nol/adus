@@ -39,11 +39,39 @@ impl ReasoningEffort {
     /// `thinkingBudget` on Gemini 2.5 / unversioned Gemini models and legacy Claude models).
     /// Providers count reasoning tokens against the same output cap, so without this a long think
     /// leaves no room for the answer.
-    pub(crate) fn output_reserve(self) -> u32 {
-        match self {
+    /// A custom limit replaces High's reserve and only lowers Low's and Medium's.
+    /// `None` (unlimited): the request should carry no output cap.
+    pub(crate) fn output_reserve(self, limit: ReasoningLimit) -> Option<u32> {
+        let default = match self {
             Self::Low => 4_096,
             Self::Medium => 12_000,
             Self::High => 23_000,
+        };
+        match limit {
+            ReasoningLimit::Default => Some(default),
+            ReasoningLimit::Unlimited => None,
+            ReasoningLimit::Max(n) if self == Self::High => Some(n),
+            ReasoningLimit::Max(n) => Some(default.min(n)),
+        }
+    }
+}
+
+/// Admin setting for the output tokens a model may spend reasoning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningLimit {
+    #[default]
+    Default,
+    Unlimited,
+    Max(u32),
+}
+
+impl ReasoningLimit {
+    /// `settings.reasoning_max_tokens`: NULL = default, 0 = unlimited, N = custom.
+    pub fn from_setting(v: Option<i32>) -> Self {
+        match v.map(u32::try_from) {
+            Some(Ok(0)) => Self::Unlimited,
+            Some(Ok(n)) => Self::Max(n),
+            None | Some(Err(_)) => Self::Default,
         }
     }
 }
@@ -66,6 +94,8 @@ pub struct ChatRequest {
     pub tools: Vec<ToolDef>,
     pub max_tokens: u32,
     pub effort: Option<ReasoningEffort>,
+    /// Set by the router from the admin settings; only matters when `effort` is set.
+    pub reasoning_limit: ReasoningLimit,
 }
 
 impl ChatRequest {
@@ -85,6 +115,7 @@ impl ChatRequest {
             tools: Vec::new(),
             max_tokens,
             effort: None,
+            reasoning_limit: ReasoningLimit::Default,
         }
     }
 
@@ -371,8 +402,13 @@ fn is_max_tokens_exceeded(err: &LlmError) -> bool {
     })
 }
 
+/// The model spent the whole output cap thinking and produced no answer.
+fn is_reasoning_exhausted(err: &LlmError) -> bool {
+    matches!(err, LlmError::Invalid(m) if m.contains("exhausted max_tokens during reasoning"))
+}
+
 /// Retries `call` once with `effort = None` when the provider rejects the reasoning parameter
-/// or rejects the reasoning-inflated output token cap.
+/// or the reasoning-inflated output token cap, or reasoning used up the whole cap.
 pub(crate) async fn chat_with_effort_fallback<F, Fut>(
     effort: Option<ReasoningEffort>,
     call: F,
@@ -384,7 +420,9 @@ where
     match call(effort).await {
         Err(ref err)
             if effort.is_some()
-                && (is_reasoning_unsupported(err) || is_max_tokens_exceeded(err)) =>
+                && (is_reasoning_unsupported(err)
+                    || is_max_tokens_exceeded(err)
+                    || is_reasoning_exhausted(err)) =>
         {
             call(None).await
         }
@@ -621,6 +659,40 @@ mod tests {
         ];
         for (resp, expected) in cases {
             assert_eq!(resp.reasoning().as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn output_reserve_follows_limit() {
+        use ReasoningEffort::{High, Low, Medium};
+        use ReasoningLimit::{Default, Max, Unlimited};
+        let cases = [
+            (High, Default, Some(23_000)),
+            (High, Max(48_000), Some(48_000)),
+            (Low, Max(2_000), Some(2_000)),
+            (Medium, Max(48_000), Some(12_000)),
+            (Low, Unlimited, None),
+            (Medium, Unlimited, None),
+            (High, Unlimited, None),
+        ];
+        for (effort, limit, expected) in cases {
+            assert_eq!(
+                effort.output_reserve(limit),
+                expected,
+                "{effort:?} {limit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_setting_maps_null_zero_and_number() {
+        for (setting, expected) in [
+            (None, ReasoningLimit::Default),
+            (Some(0), ReasoningLimit::Unlimited),
+            (Some(48_000), ReasoningLimit::Max(48_000)),
+            (Some(-1), ReasoningLimit::Default),
+        ] {
+            assert_eq!(ReasoningLimit::from_setting(setting), expected);
         }
     }
 

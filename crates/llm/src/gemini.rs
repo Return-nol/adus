@@ -101,7 +101,8 @@ fn thinking_level(model: &str) -> bool {
         && token.parse::<u32>().is_ok_and(|n| n >= 3)
 }
 
-fn thinking_config(model: &str, effort: ReasoningEffort) -> Value {
+/// `reserve`: `None` = unlimited.
+fn thinking_config(model: &str, effort: ReasoningEffort, reserve: Option<u32>) -> Value {
     if thinking_level(model) {
         let level = match effort {
             ReasoningEffort::Low => "LOW",
@@ -111,7 +112,8 @@ fn thinking_config(model: &str, effort: ReasoningEffort) -> Value {
         };
         json!({"thinkingLevel": level})
     } else {
-        json!({"thinkingBudget": effort.output_reserve()})
+        // -1: dynamic thinking, no fixed budget.
+        json!({"thinkingBudget": reserve.map_or(-1, i64::from)})
     }
 }
 
@@ -123,11 +125,14 @@ impl GeminiClient {
         effort: Option<ReasoningEffort>,
     ) -> Result<ChatResponse, LlmError> {
         // Thinking tokens count against maxOutputTokens: add the reserve on top of the answer.
-        let reserve = effort.map(ReasoningEffort::output_reserve);
-        let mut generation_config =
-            json!({"maxOutputTokens": req.max_tokens.saturating_add(reserve.unwrap_or(0))});
+        // Unlimited reasoning sends no cap at all.
+        let reserve = effort.map_or(Some(0), |e| e.output_reserve(req.reasoning_limit));
+        let mut generation_config = json!({});
+        if let Some(reserve) = reserve {
+            generation_config["maxOutputTokens"] = req.max_tokens.saturating_add(reserve).into();
+        }
         if let Some(e) = effort {
-            generation_config["thinkingConfig"] = thinking_config(req.model.as_str(), e);
+            generation_config["thinkingConfig"] = thinking_config(req.model.as_str(), e, reserve);
         }
         let mut body = json!({
             "systemInstruction": {"parts": [{"text": req.system}]},
