@@ -3,6 +3,7 @@ import { api } from '#lib/api.js';
 
 export type ReviewMode = 'generalist' | 'specialists';
 export type CuratorEffort = 'low' | 'medium' | 'high';
+export type ReasoningMode = 'default' | 'custom' | 'unlimited';
 
 export const reviewModeLabels: Record<ReviewMode, string> = {
 	generalist: 'Generalist — balanced single-pass review',
@@ -22,6 +23,8 @@ export type Settings = {
 	max_patch_lines_per_file: number;
 	small_pr_max_lines: number;
 	max_review_input_tokens: number;
+	/** `null` = Default, `0` = Unlimited, otherwise a custom limit. */
+	reasoning_max_tokens: number | null;
 	ignore_paths: string[];
 	ignore_paths_is_default: boolean;
 	ignored_title_keywords: string[];
@@ -43,6 +46,9 @@ export type SettingsForm = {
 	maxPatchLines: Num;
 	smallPrMaxLines: Num;
 	maxInputTokens: Num;
+	reasoningMode: ReasoningMode;
+	/** Used only in `custom` mode; kept while another mode is selected. */
+	reasoningMaxTokens: Num;
 	/** The ignore list as edited: one glob per line. */
 	ignoreText: string;
 	keywords: string[];
@@ -83,6 +89,13 @@ export const numberFields: Record<NumberKey, NumberSpec> = {
 		label: 'Max input tokens per review',
 		min: 0,
 		max: 100_000_000,
+		unit: 'tokens'
+	},
+	reasoningMaxTokens: {
+		id: 's-reasoning',
+		label: 'Custom limit',
+		min: 1024,
+		max: 200_000,
 		unit: 'tokens'
 	},
 	maxThreadReplies: {
@@ -144,6 +157,13 @@ export function toForm(s: Settings): SettingsForm {
 		maxPatchLines: s.max_patch_lines_per_file,
 		smallPrMaxLines: s.small_pr_max_lines,
 		maxInputTokens: s.max_review_input_tokens,
+		reasoningMode:
+			s.reasoning_max_tokens === null
+				? 'default'
+				: s.reasoning_max_tokens === 0
+					? 'unlimited'
+					: 'custom',
+		reasoningMaxTokens: s.reasoning_max_tokens || null,
 		ignoreText: s.ignore_paths.join('\n'),
 		keywords: [...s.ignored_title_keywords],
 		maxThreadReplies: s.max_thread_replies,
@@ -165,7 +185,12 @@ export function isDirty(form: SettingsForm, saved: Settings): boolean {
 		ignoreChanged(form, saved) ||
 		!sameList(form.keywords, base.keywords) ||
 		(Object.keys(base) as (keyof SettingsForm)[]).some(
-			(k) => k !== 'ignoreText' && k !== 'keywords' && form[k] !== base[k]
+			(k) =>
+				k !== 'ignoreText' &&
+				k !== 'keywords' &&
+				// A number kept from an unselected Custom mode is not an edit.
+				(k !== 'reasoningMaxTokens' || form.reasoningMode === 'custom') &&
+				form[k] !== base[k]
 		)
 	);
 }
@@ -174,6 +199,7 @@ export function isDirty(form: SettingsForm, saved: Settings): boolean {
 export function validate(form: SettingsForm): SettingsErrors {
 	const errors: SettingsErrors = {};
 	for (const [key, spec] of Object.entries(numberFields) as [NumberKey, NumberSpec][]) {
+		if (key === 'reasoningMaxTokens' && form.reasoningMode !== 'custom') continue;
 		const v = form[key];
 		if (v === null || !Number.isInteger(v)) errors[key] = 'Enter a whole number.';
 		else if (v < spec.min || v > spec.max)
@@ -192,6 +218,12 @@ export function toPayload(form: SettingsForm, saved: Settings) {
 		max_patch_lines_per_file: form.maxPatchLines,
 		small_pr_max_lines: form.smallPrMaxLines,
 		max_review_input_tokens: form.maxInputTokens,
+		reasoning_max_tokens:
+			form.reasoningMode === 'default'
+				? null
+				: form.reasoningMode === 'unlimited'
+					? 0
+					: form.reasoningMaxTokens,
 		max_thread_replies: form.maxThreadReplies,
 		max_validate_threads: form.maxValidateThreads,
 		max_learned_per_pr: form.maxLearnedPerPr,
