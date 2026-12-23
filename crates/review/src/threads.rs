@@ -130,24 +130,8 @@ impl Engine {
             Err(err) => return Err(self.fetch_error(&conn, err).await),
         };
 
-        // Status set by a human. Needs no LLM, so it runs before the reply cap and model checks.
-        // While the row is open, no Adus verdict closed the thread: every closing verdict
-        // records its outcome first.
-        if row.outcome == ThreadOutcome::Open
-            && let Some(outcome) = human_outcome(&thread)
-        {
-            let update = ThreadUpdate {
-                outcome,
-                reason: None,
-                fix_sha: None,
-                resolution: None,
-            };
-            review_threads::set_outcome(&self.db, row.id, update)
-                .await
-                .map_err(db_error)?;
-            row.outcome = outcome;
-            row.reason = None;
-        }
+        // Needs no LLM, so it runs before the reply cap and model checks.
+        self.sync_human_status(&mut row, &thread).await?;
 
         let Some(index) = thread.comments.iter().position(|c| c.id == comment_id) else {
             return Ok(());
@@ -167,36 +151,11 @@ impl Engine {
             .fetch_pr(&conn, git.as_ref(), &repo_ref, pr_number)
             .await?;
 
-        // The model sees the root finding and the last `MAX_PROMPT_COMMENTS` comments only.
-        let start = thread
-            .comments
-            .len()
-            .saturating_sub(MAX_PROMPT_COMMENTS)
-            .max(1);
-        let mut shown = thread.clone();
-        shown.comments.drain(1..start);
-        // Index of the trigger in `shown` (the first shown reply when it was cut off).
-        let shown_index = index.saturating_sub(start) + 1;
-
         let diff = match git.pr_diff(&repo_ref, &pr).await {
             Ok(diff) => diff,
             Err(err) => return Err(self.fetch_error(&conn, err).await),
         };
-        let finding = json!({
-            "path": row.path,
-            "line": row.line,
-            "severity": row.severity,
-            "title": row.title,
-            "body": row.body,
-            "outcome": row.outcome,
-            "reason": row.reason,
-        });
-        let prompt = format!(
-            "{}\n\n{}\n\n{}\n\nAnswer comment {shown_index} and any later comments by people in the thread as {{\"verdict\": \"...\", \"reason\": \"...\", \"resolution\": \"...\", \"reply\": \"...\"}}.",
-            wrap("finding", &finding.to_string()),
-            wrap("thread", &format_threads(&[&shown])),
-            wrap("code", &reply_code(&diff, &row.path, row.line, &shown)),
-        );
+        let prompt = reply_prompt(&row, &thread, index, &diff);
         let usage = UsageContext {
             review_id: None,
             repository_id: Some(repository_id),
@@ -228,21 +187,12 @@ impl Engine {
         }
         let reason = clean(verdict.reason.as_deref());
         let resolution = clean(verdict.resolution.as_deref());
-        let update = match verdict.verdict {
-            VerdictKind::Fixed => Some((ThreadOutcome::Fixed, Some(pr.head_sha.as_str()))),
-            VerdictKind::WontFix if reason.is_some() => Some((ThreadOutcome::WontFix, None)),
-            VerdictKind::ByDesign if reason.is_some() => Some((ThreadOutcome::ByDesign, None)),
-            VerdictKind::NotFixed if row.outcome != ThreadOutcome::Open => {
-                Some((ThreadOutcome::Open, None))
-            }
-            // Won't fix / by design without a reason is `needs_reason`: the reply asks for it.
-            _ => None,
-        };
+        let outcome = decide_outcome(verdict.verdict, row.outcome, reason.is_some());
         tracing::info!(%repository_id, pr_number, verdict = ?verdict.verdict, "thread reply");
 
         // Status first, reply last: a retry after a failed reply finds no Adus answer and
         // answers again; a retry after the reply sees it and stops.
-        if let Some((outcome, fix_sha)) = update {
+        if let Some(outcome) = outcome {
             let status = status_for(outcome);
             if let Err(err) = git
                 .set_thread_status(&repo_ref, pr_number, &thread_ref, status)
@@ -256,7 +206,7 @@ impl Engine {
                     ThreadOutcome::WontFix | ThreadOutcome::ByDesign => reason.as_deref(),
                     _ => None,
                 },
-                fix_sha,
+                fix_sha: (outcome == ThreadOutcome::Fixed).then_some(pr.head_sha.as_str()),
                 resolution: resolution.as_deref(),
             };
             review_threads::set_outcome(&self.db, row.id, update)
@@ -274,6 +224,31 @@ impl Engine {
         review_threads::record_reply(&self.db, row.id)
             .await
             .map_err(db_error)
+    }
+
+    /// Records the outcome a human set on the provider thread while `row` is still open. While it
+    /// is open, no Adus verdict closed the thread: every closing verdict records its outcome first.
+    async fn sync_human_status(
+        &self,
+        row: &mut ReviewThread,
+        thread: &PrThread,
+    ) -> Result<(), EngineError> {
+        if row.outcome == ThreadOutcome::Open
+            && let Some(outcome) = human_outcome(thread)
+        {
+            let update = ThreadUpdate {
+                outcome,
+                reason: None,
+                fix_sha: None,
+                resolution: None,
+            };
+            review_threads::set_outcome(&self.db, row.id, update)
+                .await
+                .map_err(db_error)?;
+            row.outcome = outcome;
+            row.reason = None;
+        }
+        Ok(())
     }
 
     /// A reply in a thread Adus did not open: the command help when it mentions `@adudu`
@@ -314,6 +289,52 @@ impl Engine {
             Ok(()) => Ok(()),
             Err(err) => Err(self.reply_error(&conn, err).await),
         }
+    }
+}
+
+/// The prompt that asks for a verdict on comment `index` of `thread` (`row`'s thread).
+fn reply_prompt(row: &ReviewThread, thread: &PrThread, index: usize, diff: &[FileDiff]) -> String {
+    // The model sees the root finding and the last `MAX_PROMPT_COMMENTS` comments only.
+    let start = thread
+        .comments
+        .len()
+        .saturating_sub(MAX_PROMPT_COMMENTS)
+        .max(1);
+    let mut shown = thread.clone();
+    shown.comments.drain(1..start);
+    // Index of the trigger in `shown` (the first shown reply when it was cut off).
+    let shown_index = index.saturating_sub(start) + 1;
+
+    let finding = json!({
+        "path": row.path,
+        "line": row.line,
+        "severity": row.severity,
+        "title": row.title,
+        "body": row.body,
+        "outcome": row.outcome,
+        "reason": row.reason,
+    });
+    format!(
+        "{}\n\n{}\n\n{}\n\nAnswer comment {shown_index} and any later comments by people in the thread as {{\"verdict\": \"...\", \"reason\": \"...\", \"resolution\": \"...\", \"reply\": \"...\"}}.",
+        wrap("finding", &finding.to_string()),
+        wrap("thread", &format_threads(&[&shown])),
+        wrap("code", &reply_code(diff, &row.path, row.line, &shown)),
+    )
+}
+
+/// The outcome a verdict sets, or `None` when the thread stays as it is (`current`).
+fn decide_outcome(
+    verdict: VerdictKind,
+    current: ThreadOutcome,
+    has_reason: bool,
+) -> Option<ThreadOutcome> {
+    match verdict {
+        VerdictKind::Fixed => Some(ThreadOutcome::Fixed),
+        VerdictKind::WontFix if has_reason => Some(ThreadOutcome::WontFix),
+        VerdictKind::ByDesign if has_reason => Some(ThreadOutcome::ByDesign),
+        VerdictKind::NotFixed if current != ThreadOutcome::Open => Some(ThreadOutcome::Open),
+        // Won't fix / by design without a reason is `needs_reason`: the reply asks for it.
+        _ => None,
     }
 }
 
