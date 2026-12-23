@@ -124,12 +124,12 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 3.3 Split `validate_open_threads` (229 lines) into: sync human outcomes → load one diff per base → pick changed threads → batch → validate one batch. Use `PrContext`, and drop the second `allow(too_many_arguments)`.
 - [x] 3.4 Split `thread_reply` (189 lines) into: sync the human status, build the prompt, decide the outcome (pure). Applying it stays inline: it is short and its order matters.
 - [x] 3.5 `learn.rs`: extract `store_learned` from `learn_pr` and a per-item `valid_memory` from `valid_memories`.
-- [ ] Verify: `cargo test -p adus-review --test threads --test learn --test command -j 2`, clippy, string list explained.
+- [x] Verify: `cargo test -p adus-review --test threads --test learn --test command -j 2`, clippy, string list explained.
 - [ ] Review: fresh read-only reviewer over the Phase 3 commits.
 
 ### Phase 4: Finder, tools, prompt
 
-- [ ] 4.1 `finder/prose.rs`: `looks_like_findings`, `has_file_line_reference`, `recover_prose_findings` and their constants.
+- [x] 4.1 `finder/prose.rs`: `looks_like_findings`, `has_file_line_reference`, `recover_prose_findings` and their constants.
 - [ ] 4.2 `finder/outcome.rs`: `collect_candidates`, `all_failed`, `generalist_retry`, `push_once`, `count_by_origin`, `finder_steps_and_refusals`, `FinderStats`.
 - [ ] 4.3 Extract the second pass from `run_task` into `synthesis_rescue`. Use one helper for "full tools and Generalist or Bug", now written in both `run_task` and `run_one`.
 - [ ] 4.4 `tools.rs`: move tool definitions to `tools/defs.rs`, call parsing to `tools/call.rs`, and grep, list, find and walking to `tools/search.rs`. `Toolbox`, the cache and file reading stay.
