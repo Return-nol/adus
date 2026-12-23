@@ -1,5 +1,6 @@
-//! Read-only repository tools for the review agents (`read_file`, `grep`, `list_dir`,
-//! `find_files`), run against a [`RepoWorkspace`] with a per-review [`ToolCache`].
+//! Read-only tools for the review agents, run against a [`RepoWorkspace`] with a per-review
+//! [`ToolCache`]: `read_file`, `grep`, `list_dir` and `find_files`; `find_symbol` and
+//! `find_callers` with a code index; `search_requirements` when the PR has requirements.
 //!
 //! Arguments come from an LLM reading untrusted PR code, so every path goes through
 //! [`RepoWorkspace`] validation, walks skip `.git` and secret files, and every result is capped.

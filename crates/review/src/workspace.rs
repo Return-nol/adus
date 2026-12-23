@@ -852,16 +852,17 @@ fn ensure_private_root(root: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(root)
 }
 
-/// Unix: after creating `workspace` inside `root`, both must be real directories without group
-/// or other permissions, owned by this process's uid ([`process_uid`]). With `root` owned by us
-/// at 0700, no other non-root user can enter it, rename within it, or replace anything under it,
-/// which closes the race between [`ensure_private_root`] and the workspace creation.
+/// Whether `meta` is a real directory of `uid` without group or other permissions.
 #[cfg(unix)]
 fn is_private_dir(meta: &std::fs::Metadata, uid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.file_type().is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == uid
 }
 
+/// Unix: after creating `workspace` inside `root`, both must be real directories without group
+/// or other permissions, owned by this process's uid ([`process_uid`]). With `root` owned by us
+/// at 0700, no other non-root user can enter it, rename within it, or replace anything under it,
+/// which closes the race between [`ensure_private_root`] and the workspace creation.
 #[cfg(unix)]
 fn verify_workspace_parent(root: &Path, workspace: &Path) -> std::io::Result<()> {
     let uid = process_uid()?;

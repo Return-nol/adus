@@ -1,4 +1,4 @@
-//! Last pass of the review: one call over every verified finding of the PR merges findings that
+//! First pass after verification: one call over every verified finding of the PR merges findings that
 //! describe the same root cause (often reported by two specialists) and drops findings the PR's
 //! existing discussion already raised. Any failure keeps the findings as they are.
 
