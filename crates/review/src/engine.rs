@@ -28,7 +28,7 @@ use adus_git::{
     PrThread, PullRequest, RepoRef,
 };
 use adus_llm::ReasoningEffort;
-use adus_llm::router::{ChatError, ChatService, UsageContext};
+use adus_llm::router::{ChatService, UsageContext};
 use adus_plugins::catalog::PluginId;
 use adus_plugins::registry::PluginRegistry;
 use futures::future::{self, Either};
@@ -42,6 +42,8 @@ use crate::code_index::CodeIndex;
 use crate::dedup::{DedupOutcome, deduplicate_findings};
 use crate::discussion::threads_for_dedup;
 use crate::enrich::enrich_suggestions;
+pub use crate::error::EngineError;
+use crate::error::{chat_error, db_error, timed_out};
 use crate::finder::{
     FinderFailure, FinderInput, FinderLlm, FinderStats, SynthesisSkipped, collect_candidates,
     count_by_origin, finder_steps_and_refusals, run_finder,
@@ -115,16 +117,6 @@ pub struct Engine {
     pub cancel_poll: Duration,
     /// Optional plugins (codegraph); a review reads the admin's switch and the local status.
     pub plugins: PluginRegistry,
-}
-
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum EngineError {
-    /// Gangguan sementara (rate limit, jaringan, DB); job boleh diulang setelah `Duration` (jika ada).
-    #[error("{0}")]
-    Retryable(String, Option<Duration>),
-    /// Mengulang tidak akan membantu.
-    #[error("{0}")]
-    Fatal(String),
 }
 
 /// Hasil review yang tidak gagal.
@@ -1431,29 +1423,6 @@ fn incremental_targets(changed: Vec<FileDiff>, full: Vec<FileDiff>) -> Vec<Targe
             Some(Target { file, allowed })
         })
         .collect()
-}
-
-/// A review cut by its time budget. Fatal: a retry would spend the same LLM tokens again.
-pub(crate) fn timed_out() -> EngineError {
-    EngineError::Fatal("review timed out".into())
-}
-
-pub(crate) fn db_error(err: sqlx::Error) -> EngineError {
-    EngineError::Retryable(format!("database: {err}"), None)
-}
-
-pub(crate) fn chat_error(err: ChatError) -> EngineError {
-    match err {
-        ChatError::AllKeysFailed { retry_after } => {
-            EngineError::Retryable(format!("LLM: {err}"), retry_after)
-        }
-        ChatError::NoKeys | ChatError::Internal(_) => {
-            EngineError::Retryable(format!("LLM: {err}"), None)
-        }
-        ChatError::Invalid(_) | ChatError::ToolsUnsupported(_) | ChatError::ContextOverflow(_) => {
-            EngineError::Fatal(format!("LLM: {err}"))
-        }
-    }
 }
 
 #[cfg(test)]

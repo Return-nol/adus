@@ -29,7 +29,7 @@ use tracing::Instrument;
 use crate::agent::{AgentConfig, AgentError, AgentOutcome, AgentTools, SubmitSpec, run_react_loop};
 use crate::budget::TokenBudget;
 use crate::coverage::CoverageLedger;
-use crate::engine::{EngineError, chat_error, timed_out};
+use crate::error::{EngineError, chat_error, timed_out};
 use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion};
 use crate::llm::{LlmContext, is_retryable};
 use crate::parse::{

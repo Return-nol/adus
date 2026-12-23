@@ -20,7 +20,8 @@ use uuid::Uuid;
 
 use crate::command::{Command, HELP, MAX_MEMORY_CHARS, parse_command};
 use crate::discussion::format_threads;
-use crate::engine::{Engine, EngineError, chat_error, db_error};
+use crate::engine::Engine;
+use crate::error::{EngineError, chat_error, db_error};
 use crate::llm::{LlmContext, is_retryable};
 use crate::parse::first_json_object;
 use crate::prompt::{REPLY_LABEL, adus_body, annotate_patch};

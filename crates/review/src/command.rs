@@ -12,7 +12,8 @@ use adus_git::GitError;
 use adus_queue::Queue;
 use sqlx::PgPool;
 
-use crate::engine::{Engine, EngineError, db_error};
+use crate::engine::Engine;
+use crate::error::{EngineError, db_error};
 use crate::prompt::{REPLY_LABEL, adus_body};
 
 const MENTION: &str = "@adudu";

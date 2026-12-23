@@ -7,6 +7,7 @@ mod dedup;
 mod discussion;
 pub mod engine;
 mod enrich;
+mod error;
 pub mod finder;
 mod finding;
 mod learn;
