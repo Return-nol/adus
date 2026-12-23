@@ -2,7 +2,7 @@
 //! Rules beside them, then the post-verify funnel (Dedup → Severity → Enrichment → precedent),
 //! each by its deadline.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::access::PrContext;
 use super::output::{ReviewOutput, build_review_output};
+use super::targets::PreparedTargets;
 use super::{CODEGRAPH_INDEX_TIMEOUT, Engine};
 use crate::budget::TokenBudget;
 use crate::code_index::CodeIndex;
@@ -32,7 +33,7 @@ use crate::finder::{
     FinderFailure, FinderInput, FinderLlm, FinderStats, SynthesisSkipped, collect_candidates,
     count_by_origin, finder_steps_and_refusals, run_finder,
 };
-use crate::finding::{CandidateFinding, CommentableRange, Suggestion};
+use crate::finding::{CandidateFinding, Suggestion};
 use crate::llm::LlmContext;
 use crate::prompt::{MAX_BATCH_CHARS, ReviewNotes, apply_precedent, batch_targets};
 use crate::repo_instructions::load_repo_instructions;
@@ -127,6 +128,89 @@ impl<'a> Stages<'a> {
     }
 }
 
+/// The clone of the PR head, or why there is none.
+struct Checkout {
+    workspace: Option<Arc<RepoWorkspace>>,
+    /// Why the review sees only the diff (`None` with a clone).
+    fallback_reason: Option<&'static str>,
+    clone_ms: u128,
+}
+
+/// What the Finder and the Verifier did.
+struct FinderAndVerifier {
+    finder: FinderStats,
+    /// Findings outside their batch's commentable ranges, or repeated.
+    filtered_dropped: usize,
+    /// Candidates given to the Verifier.
+    queued: usize,
+    report: VerificationReport,
+}
+
+/// The findings to post, and what the post-verify funnel dropped.
+struct FunnelOutput {
+    found: Vec<Suggestion>,
+    kept_by_origin: String,
+    already_raised: usize,
+}
+
+/// The counts of the `review stages finished` line.
+struct StageStats {
+    clone_ms: u128,
+    fallback_reason: Option<&'static str>,
+    checked: FinderAndVerifier,
+    /// Its `findings` were moved on to Dedup.
+    rules: ShardedRulesOutput,
+    verified_kept: usize,
+    dedup_input: usize,
+}
+
+impl StageStats {
+    fn log(&self, s: &Stages<'_>, funnel: &FunnelOutput) {
+        let FinderAndVerifier {
+            finder,
+            filtered_dropped,
+            queued,
+            report,
+        } = &self.checked;
+        let posted = funnel.found.len();
+        let budget = s.token_budget.as_ref();
+        tracing::info!(
+            review_id = s.usage.review_id.map(tracing::field::display),
+            review_mode = ?s.mode,
+            clone_ms = self.clone_ms,
+            fallback_reason = self.fallback_reason,
+            finder_tasks = finder.tasks,
+            finder_steps = finder.steps,
+            gate_refusals = finder.gate_refusals,
+            filtered_dropped,
+            synthesis_candidates = finder.synthesis_candidates,
+            synthesis_skipped = finder.synthesis_skipped,
+            rule_shards = self.rules.shards_run,
+            rule_candidates = self.rules.candidates,
+            rule_verified = self.rules.verified,
+            verify_candidates = queued,
+            verified_kept = self.verified_kept,
+            verifier_kept_unreadable = report.kept_unreadable,
+            precedents_cleared = report.precedents_cleared,
+            dropped_refuted = report.dropped_refuted,
+            dropped_unverified = report.dropped_unverified,
+            evidence_gate_runs = report.evidence_gate_runs,
+            dedup_dropped = self
+                .dedup_input
+                .saturating_sub(posted + funnel.already_raised),
+            already_raised = funnel.already_raised,
+            posted,
+            kept_by_origin = %funnel.kept_by_origin,
+            budget_used = budget.used(),
+            input_tokens = budget.raw_input(),
+            cache_read_tokens = budget.cache_read(),
+            cache_write_tokens = budget.cache_write(),
+            token_budget_reached = budget.exhausted(),
+            "review stages finished"
+        );
+    }
+}
+
 impl Engine {
     /// [`Engine::review_stages`] with the requirements stage beside it: the stage starts first
     /// and runs concurrently with the clone and the Finder, bounded by the Finder deadline; the
@@ -135,13 +219,11 @@ impl Engine {
     pub(super) async fn review_targets(
         &self,
         s: &Stages<'_>,
-        files: Vec<FileDiff>,
-        allowed: HashMap<String, CommentableRange>,
-        manifest: &str,
+        targets: &PreparedTargets,
         notes: &mut ReviewNotes,
     ) -> Result<ReviewOutput, EngineError> {
         let (sender, receiver) = oneshot::channel();
-        let changed_paths = files.iter().map(|file| file.path.clone()).collect();
+        let changed_paths = targets.files.iter().map(|file| file.path.clone()).collect();
         let load = async {
             let loaded = if s.requirements_context {
                 let load = requirements::load(LoadInput {
@@ -167,7 +249,7 @@ impl Engine {
             // The review may already be done without the Verifier; then nobody listens.
             let _ = sender.send(loaded.map(Arc::new));
         };
-        let review = self.review_stages(s, files, allowed, manifest, notes, receiver);
+        let review = self.review_stages(s, targets, notes, receiver);
         // `load` first, so its fetch starts before the clone.
         match future::select(std::pin::pin!(load), std::pin::pin!(review)).await {
             Either::Left(((), review)) => review.await,
@@ -178,27 +260,121 @@ impl Engine {
     /// Clone, Finder (with the Sharded Rules next to it when the clone has tools and a rule is
     /// enabled), Verifier and the post-verify funnel for `targets`. Returns the findings to
     /// post; files of a batch no Finder agent reviewed go to `notes.skipped`, and every
-    /// degradation adds a note to `notes.warnings`. The Verifier gets the requirements `requirements` delivers
-    /// (none when it is closed).
-    #[allow(clippy::too_many_arguments)]
+    /// degradation adds a note to `notes.warnings`. The Verifier gets the requirements
+    /// `requirements` delivers (none when it is closed).
     async fn review_stages(
         &self,
         s: &Stages<'_>,
-        files: Vec<FileDiff>,
-        allowed: HashMap<String, CommentableRange>,
-        manifest: &str,
+        targets: &PreparedTargets,
         notes: &mut ReviewNotes,
         requirements: oneshot::Receiver<Option<Arc<Requirements>>>,
     ) -> Result<ReviewOutput, EngineError> {
-        let mode = s.mode;
+        let (files, allowed) = (&targets.files, &targets.allowed);
+        let Checkout {
+            workspace,
+            fallback_reason,
+            clone_ms,
+        } = self.acquire_workspace(s, &mut notes.warnings).await?;
+        let repo_instructions = match &workspace {
+            Some(workspace) => load_repo_instructions(Arc::clone(workspace)).await,
+            None => None,
+        };
+        let batches = batch_targets(files, s.rules, MAX_BATCH_CHARS);
+        // One cache for every agent of this review: the Finder, the Verifier and the rule
+        // collectors (the shard calls read their head file past it).
+        let toolbox = match workspace {
+            Some(workspace) => Some(self.toolbox_for(workspace).await),
+            None => None,
+        };
 
-        // Clone: auth failure is fatal; anything else, or a clone still running at the Finder
-        // deadline (spec decision 12: the clone is part of the Finder budget), falls back to
-        // the diff only.
+        let input = FinderInput {
+            pr: s.ctx.pr,
+            manifest: &targets.manifest,
+            batches: &batches,
+            allowed,
+            memories: s.memories,
+            repo_instructions: repo_instructions.as_deref(),
+            mode: s.mode,
+        };
+        // The Sharded Rules check the team rules only with the repository tools; diff-only,
+        // the Finder prompt carries `<rules>` instead.
+        let rules_ctx = toolbox
+            .as_ref()
+            .filter(|_| s.rules.iter().any(|rule| rule.enabled))
+            .map(|toolbox| RuleEvidenceContext {
+                llm: s.fast_llm(self.chat.as_ref()),
+                toolbox,
+            });
+        let sharded_rules = async {
+            match rules_ctx {
+                Some(ctx) => {
+                    run_sharded_rules(ctx, files, allowed, s.rules, s.deadlines.finder).await
+                }
+                None => ShardedRulesOutput::default(),
+            }
+        };
+        // The Verifier starts as soon as the Finder is done and checks the Finder's candidates
+        // only; the Sharded Rules run beside both by their own deadline, and their verified
+        // findings join the Verifier's after both finish.
+        let finder_and_verifier =
+            self.find_and_verify(s, &input, files, toolbox.as_ref(), notes, requirements);
+        let (checked, mut rules) = tokio::join!(finder_and_verifier, sharded_rules);
+        let mut checked = checked?;
+        settle_rule_findings(
+            &mut rules,
+            checked.finder.tools_unsupported,
+            &mut notes.warnings,
+        );
+        let mut verified = std::mem::take(&mut checked.report.kept);
+        let verified_kept = verified.len();
+        verified.append(&mut rules.findings);
+        let stats = StageStats {
+            clone_ms,
+            fallback_reason: if checked.finder.tools_unsupported {
+                Some("tools_unsupported")
+            } else {
+                fallback_reason
+            },
+            checked,
+            rules,
+            verified_kept,
+            dedup_input: verified.len(),
+        };
+
+        let funnel = run_post_verify_funnel(
+            s,
+            self.chat.as_ref(),
+            toolbox.as_ref(),
+            targets,
+            verified,
+            &mut notes.warnings,
+        )
+        .await;
+
+        // Only when the ceiling changed something (spec decision 15).
+        if let Some(warning) = s.token_budget.warning(
+            stats.checked.finder.budget_skipped_batches,
+            stats.checked.finder.wrap_ups,
+            stats.rules.budget_skipped,
+        ) {
+            notes.warnings.push(warning);
+        }
+        stats.log(s, &funnel);
+        Ok(build_review_output(files, funnel.found, toolbox.as_ref()))
+    }
+
+    /// Clone: auth failure is fatal; anything else, or a clone still running at the Finder
+    /// deadline (spec decision 12: the clone is part of the Finder budget), falls back to the
+    /// diff only.
+    async fn acquire_workspace(
+        &self,
+        s: &Stages<'_>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Checkout, EngineError> {
         let clone_started = Instant::now();
         let mut fallback_reason = None;
         let clone_spec = if s.small {
-            notes.warnings.push(SMALL_PR_NOTE.into());
+            warnings.push(SMALL_PR_NOTE.into());
             fallback_reason = Some("small_pr");
             None
         } else {
@@ -215,225 +391,121 @@ impl Engine {
                     }
                     Ok(Err(err)) => {
                         tracing::warn!(error = %err, "clone failed; reviewing the diff only");
-                        notes.warnings.push(CODEBASE_UNAVAILABLE.into());
+                        warnings.push(CODEBASE_UNAVAILABLE.into());
                         fallback_reason = Some("clone_failed");
                         None
                     }
                     Err(_elapsed) => {
                         tracing::warn!("clone cut by the finder deadline; reviewing the diff only");
-                        notes.warnings.push(CODEBASE_UNAVAILABLE.into());
+                        warnings.push(CODEBASE_UNAVAILABLE.into());
                         fallback_reason = Some("clone_timed_out");
                         None
                     }
                 }
             }
         };
-        let clone_ms = clone_started.elapsed().as_millis();
-        let repo_instructions = match &workspace {
-            Some(workspace) => load_repo_instructions(Arc::clone(workspace)).await,
-            None => None,
-        };
-        let batches = batch_targets(&files, s.rules, MAX_BATCH_CHARS);
-        // One cache for every agent of this review: the Finder, the Verifier and the rule
-        // collectors (the shard calls read their head file past it).
-        let toolbox = match workspace {
-            Some(workspace) => Some(self.toolbox_for(workspace).await),
-            None => None,
-        };
+        Ok(Checkout {
+            workspace,
+            fallback_reason,
+            clone_ms: clone_started.elapsed().as_millis(),
+        })
+    }
 
-        let input = FinderInput {
-            pr: s.ctx.pr,
-            manifest,
-            batches: &batches,
-            allowed: &allowed,
-            memories: s.memories,
-            repo_instructions: repo_instructions.as_deref(),
-            mode,
-        };
+    /// The Finder, then the Verifier on its candidates.
+    async fn find_and_verify(
+        &self,
+        s: &Stages<'_>,
+        input: &FinderInput<'_>,
+        files: &[FileDiff],
+        toolbox: Option<&Toolbox>,
+        notes: &mut ReviewNotes,
+        requirements: oneshot::Receiver<Option<Arc<Requirements>>>,
+    ) -> Result<FinderAndVerifier, EngineError> {
         let llm = FinderLlm {
             primary: s.primary_llm(self.chat.as_ref()),
             fast_model: s.fast_model,
             effort: FINDER_EFFORT,
         };
-        // The Sharded Rules check the team rules only with the repository tools; diff-only,
-        // the Finder prompt carries `<rules>` instead.
-        let rules_ctx = toolbox
-            .as_ref()
-            .filter(|_| s.rules.iter().any(|rule| rule.enabled))
-            .map(|toolbox| RuleEvidenceContext {
-                llm: s.fast_llm(self.chat.as_ref()),
-                toolbox,
-            });
-        let sharded_rules = async {
-            match rules_ctx {
-                Some(ctx) => {
-                    run_sharded_rules(ctx, &files, &allowed, s.rules, s.deadlines.finder).await
-                }
-                None => ShardedRulesOutput::default(),
-            }
-        };
-        // The Verifier starts as soon as the Finder is done and checks the Finder's candidates
-        // only; the Sharded Rules run beside both by their own deadline, and their verified
-        // findings join the Verifier's after both finish.
-        let finder_and_verifier = async {
-            let finder = run_finder(llm, &input, toolbox.as_ref(), s.deadlines.finder).await;
-            // Read now: the summary names Finder wrap-ups only, not the Verifier's.
-            let finder_wrap_ups = s.token_budget.wrap_ups();
-            // From the final tasks, so a re-run without tools does not count a batch twice.
-            let budget_skipped_batches = finder
-                .tasks
-                .iter()
-                .filter(|task| matches!(task.result, Err(FinderFailure::TokenBudget)))
-                .map(|task| task.batch)
-                .collect::<HashSet<_>>()
-                .len();
-            // Without tool support the Verifier works from the diff as well.
-            let verifier_toolbox = if finder.tools_unsupported {
-                notes.warnings.push(TOOLS_UNSUPPORTED.into());
-                fallback_reason = Some("tools_unsupported");
-                None
-            } else {
-                toolbox.as_ref()
-            };
-            let (finder_steps, gate_refusals) = finder_steps_and_refusals(&finder.tasks);
-            let stats = FinderStats {
-                tools_unsupported: finder.tools_unsupported,
-                wrap_ups: finder_wrap_ups,
-                budget_skipped_batches,
-                tasks: finder.tasks.len(),
-                steps: finder_steps,
-                gate_refusals,
-                synthesis_skipped: finder.synthesis_skipped.map(SynthesisSkipped::label),
-                synthesis_candidates: finder.synthesis_candidates,
-            };
-            let (candidates, filtered_dropped) =
-                collect_candidates(finder.tasks, mode, &batches, &allowed, notes)?;
-            // Every Finder candidate is queued for the Verifier (no count cap, spec §5).
-            let queued = candidates.len();
-            let mut report = if candidates.is_empty() {
-                VerificationReport::default()
-            } else {
-                let requirements = requirements.await.ok().flatten();
-                // Only the Verifier searches the requirements; the Finder kept the plain tools.
-                let requirements_toolbox = requirements
-                    .as_ref()
-                    .zip(verifier_toolbox)
-                    .map(|(req, toolbox)| toolbox.with_requirements(Arc::clone(req)));
-                verify_candidates(
-                    s.primary_llm(self.chat.as_ref()),
-                    VerifyInput {
-                        pr: s.ctx.pr,
-                        manifest,
-                        candidates,
-                        targets: &files,
-                        rules: s.rules,
-                        memories: s.memories,
-                        repo_instructions: repo_instructions.as_deref(),
-                        toolbox: verifier_toolbox,
-                        requirements: requirements.as_deref(),
-                        requirements_toolbox: requirements_toolbox.as_ref(),
-                        deadline: s.deadlines.verifier,
-                    },
-                )
-                .await
-            };
-            if let Some(err) = report.all_retryable_error.take() {
-                return Err(chat_error(err));
-            }
-            if report.dropped_unverified > 0 {
-                notes.warnings.push(format!(
-                    "{} candidate finding(s) could not be verified and were omitted",
-                    report.dropped_unverified
-                ));
-            }
-            Ok((stats, filtered_dropped, queued, report))
-        };
-        let (finder_and_verifier, sharded_rules) = tokio::join!(finder_and_verifier, sharded_rules);
-        let (finder, filtered_dropped, queued, mut report) = finder_and_verifier?;
-        let ShardedRulesOutput {
-            findings: rule_findings,
-            shards_run: rule_shards,
-            candidates: rule_candidates,
-            verified: rule_verified,
-            budget_skipped: rules_budget_skipped,
-            tools_unsupported: rules_tools_unsupported,
-        } = sharded_rules;
-        // A Finder without tool support re-ran diff-only with `<rules>` in its prompt, so it
-        // owns the team rules: rule findings would repeat its violations, and Dedup keeps both
-        // copies when unsure. Otherwise rules a tool-less fast model could not check stay
-        // unchecked.
-        let (rule_findings, rules_budget_skipped) = if finder.tools_unsupported {
-            if !rule_findings.is_empty() {
-                tracing::debug!(
-                    dropped = rule_findings.len(),
-                    "rule findings dropped: the diff-only Finder re-run checked the team rules"
-                );
-            }
-            (Vec::new(), 0)
+        let finder = run_finder(llm, input, toolbox, s.deadlines.finder).await;
+        // Read now: the summary names Finder wrap-ups only, not the Verifier's.
+        let finder_wrap_ups = s.token_budget.wrap_ups();
+        // From the final tasks, so a re-run without tools does not count a batch twice.
+        let budget_skipped_batches = finder
+            .tasks
+            .iter()
+            .filter(|task| matches!(task.result, Err(FinderFailure::TokenBudget)))
+            .map(|task| task.batch)
+            .collect::<HashSet<_>>()
+            .len();
+        // Without tool support the Verifier works from the diff as well.
+        let verifier_toolbox = if finder.tools_unsupported {
+            notes.warnings.push(TOOLS_UNSUPPORTED.into());
+            None
         } else {
-            if rules_tools_unsupported {
-                notes.warnings.push(RULES_TOOLS_UNSUPPORTED.into());
-            }
-            (rule_findings, rules_budget_skipped)
+            toolbox
         };
-        let mut verified = std::mem::take(&mut report.kept);
-        let verified_kept = verified.len();
-        verified.extend(rule_findings);
-        let dedup_input = verified.len();
-
-        let (found, kept_by_origin, already_raised) = run_post_verify_funnel(
-            s,
-            self.chat.as_ref(),
-            toolbox.as_ref(),
-            &files,
-            &allowed,
-            verified,
+        let (finder_steps, gate_refusals) = finder_steps_and_refusals(&finder.tasks);
+        let stats = FinderStats {
+            tools_unsupported: finder.tools_unsupported,
+            wrap_ups: finder_wrap_ups,
+            budget_skipped_batches,
+            tasks: finder.tasks.len(),
+            steps: finder_steps,
+            gate_refusals,
+            synthesis_skipped: finder.synthesis_skipped.map(SynthesisSkipped::label),
+            synthesis_candidates: finder.synthesis_candidates,
+        };
+        let (candidates, filtered_dropped) = collect_candidates(
+            finder.tasks,
+            input.mode,
+            input.batches,
+            input.allowed,
             notes,
-        )
-        .await;
-
-        let budget = s.token_budget.as_ref();
-        // Only when the ceiling changed something (spec decision 15).
-        if let Some(warning) = budget.warning(
-            finder.budget_skipped_batches,
-            finder.wrap_ups,
-            rules_budget_skipped,
-        ) {
-            notes.warnings.push(warning);
+        )?;
+        // Every Finder candidate is queued for the Verifier (no count cap, spec §5).
+        let queued = candidates.len();
+        let mut report = if candidates.is_empty() {
+            VerificationReport::default()
+        } else {
+            let requirements = requirements.await.ok().flatten();
+            // Only the Verifier searches the requirements; the Finder kept the plain tools.
+            let requirements_toolbox = requirements
+                .as_ref()
+                .zip(verifier_toolbox)
+                .map(|(req, toolbox)| toolbox.with_requirements(Arc::clone(req)));
+            verify_candidates(
+                s.primary_llm(self.chat.as_ref()),
+                VerifyInput {
+                    pr: input.pr,
+                    manifest: input.manifest,
+                    candidates,
+                    targets: files,
+                    rules: s.rules,
+                    memories: input.memories,
+                    repo_instructions: input.repo_instructions,
+                    toolbox: verifier_toolbox,
+                    requirements: requirements.as_deref(),
+                    requirements_toolbox: requirements_toolbox.as_ref(),
+                    deadline: s.deadlines.verifier,
+                },
+            )
+            .await
+        };
+        if let Some(err) = report.all_retryable_error.take() {
+            return Err(chat_error(err));
         }
-        tracing::info!(
-            review_id = s.usage.review_id.map(tracing::field::display),
-            review_mode = ?mode,
-            clone_ms,
-            fallback_reason,
-            finder_tasks = finder.tasks,
-            finder_steps = finder.steps,
-            gate_refusals = finder.gate_refusals,
+        if report.dropped_unverified > 0 {
+            notes.warnings.push(format!(
+                "{} candidate finding(s) could not be verified and were omitted",
+                report.dropped_unverified
+            ));
+        }
+        Ok(FinderAndVerifier {
+            finder: stats,
             filtered_dropped,
-            synthesis_candidates = finder.synthesis_candidates,
-            synthesis_skipped = finder.synthesis_skipped,
-            rule_shards,
-            rule_candidates,
-            rule_verified,
-            verify_candidates = queued,
-            verified_kept,
-            verifier_kept_unreadable = report.kept_unreadable,
-            precedents_cleared = report.precedents_cleared,
-            dropped_refuted = report.dropped_refuted,
-            dropped_unverified = report.dropped_unverified,
-            evidence_gate_runs = report.evidence_gate_runs,
-            dedup_dropped = dedup_input.saturating_sub(found.len() + already_raised),
-            already_raised,
-            posted = found.len(),
-            kept_by_origin = %kept_by_origin,
-            budget_used = budget.used(),
-            input_tokens = budget.raw_input(),
-            cache_read_tokens = budget.cache_read(),
-            cache_write_tokens = budget.cache_write(),
-            token_budget_reached = budget.exhausted(),
-            "review stages finished"
-        );
-        Ok(build_review_output(&files, found, toolbox.as_ref()))
+            queued,
+            report,
+        })
     }
 
     /// The review's toolbox. When the codegraph plugin is switched on and installed on this
@@ -457,17 +529,40 @@ impl Engine {
     }
 }
 
+/// Decides which side owns the team rules, once the Finder and the Sharded Rules are done.
+///
+/// A Finder without tool support re-ran diff-only with `<rules>` in its prompt, so it owns the
+/// team rules: rule findings would repeat its violations, and Dedup keeps both copies when
+/// unsure. Otherwise rules a tool-less fast model could not check stay unchecked.
+fn settle_rule_findings(
+    rules: &mut ShardedRulesOutput,
+    finder_without_tools: bool,
+    warnings: &mut Vec<String>,
+) {
+    if finder_without_tools {
+        if !rules.findings.is_empty() {
+            tracing::debug!(
+                dropped = rules.findings.len(),
+                "rule findings dropped: the diff-only Finder re-run checked the team rules"
+            );
+        }
+        rules.findings.clear();
+        rules.budget_skipped = 0;
+    } else if rules.tools_unsupported {
+        warnings.push(RULES_TOOLS_UNSUPPORTED.into());
+    }
+}
+
 /// Post-verify funnel (spec §6), all by `deadlines.post_verify`: Semantic Dedup, severity,
 /// enrichment (which ends with `check_fix`), and precedent application.
 async fn run_post_verify_funnel(
     s: &Stages<'_>,
     chat: &dyn ChatService,
     toolbox: Option<&Toolbox>,
-    files: &[FileDiff],
-    allowed: &HashMap<String, CommentableRange>,
+    targets: &PreparedTargets,
     verified: Vec<CandidateFinding>,
-    notes: &mut ReviewNotes,
-) -> (Vec<Suggestion>, String, usize) {
+    warnings: &mut Vec<String>,
+) -> FunnelOutput {
     let finding_paths = verified
         .iter()
         .map(|c| normalize_path(&c.suggestion.file))
@@ -489,7 +584,7 @@ async fn run_post_verify_funnel(
         }
     };
     if already_raised > 0 {
-        notes.warnings.push(format!(
+        warnings.push(format!(
             "{already_raised} finding(s) skipped: already raised in this PR's discussion."
         ));
     }
@@ -510,8 +605,8 @@ async fn run_post_verify_funnel(
     enrich_suggestions(
         s.fast_llm(chat),
         toolbox,
-        files,
-        allowed,
+        &targets.files,
+        &targets.allowed,
         &mut found,
         s.deadlines.post_verify,
     )
@@ -522,7 +617,11 @@ async fn run_post_verify_funnel(
         apply_precedent(item, s.memories);
     }
 
-    (found, kept_by_origin, already_raised)
+    FunnelOutput {
+        found,
+        kept_by_origin,
+        already_raised,
+    }
 }
 
 #[cfg(test)]

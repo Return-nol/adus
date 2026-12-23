@@ -425,7 +425,7 @@ impl Engine {
             trigger,
             settings,
         } = run;
-        let targets = match self.prepare_targets(run).await? {
+        let mut targets = match self.prepare_targets(run).await? {
             TargetPrep::Ready(targets) => targets,
             TargetPrep::Skipped(reason) => return Ok(Outcome::Skipped(reason)),
         };
@@ -488,7 +488,7 @@ impl Engine {
             requirements_context: settings.requirements_context,
         };
         let mut notes = ReviewNotes {
-            skipped: targets.skipped,
+            skipped: std::mem::take(&mut targets.skipped),
             warnings: Vec::new(),
         };
         let finish = async {
@@ -496,14 +496,7 @@ impl Engine {
             let output = if targets.files.is_empty() {
                 ReviewOutput::default()
             } else {
-                self.review_targets(
-                    &stages,
-                    targets.files,
-                    targets.allowed,
-                    &targets.manifest,
-                    &mut notes,
-                )
-                .await?
+                self.review_targets(&stages, &targets, &mut notes).await?
             };
             self.post(
                 run,
