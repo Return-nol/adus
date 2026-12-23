@@ -531,14 +531,7 @@ async fn verify_one(
         return (Outcome::Unverified(Failure::Other), false);
     }
     let (requirements, toolbox) = candidate_requirements(candidate, evidence);
-    let snippet = match toolbox {
-        Some(toolbox) => {
-            let s = &candidate.suggestion;
-            let (center, radius) = snippet_window(s);
-            toolbox.read_file_snippet(&s.file, center, radius).await
-        }
-        None => None,
-    };
+    let snippet = read_finding_snippet(toolbox, &candidate.suggestion).await;
     // Checked after the snippet read so a candidate never starts with tools once they failed.
     if let (Some(toolbox), false) = (toolbox, diff_only.load(Ordering::Relaxed)) {
         // Checked when the candidate starts: once the budget is exhausted, one small diff-only
@@ -587,9 +580,20 @@ fn candidate_requirements<'e>(
     }
 }
 
+/// The code around a finding ([`snippet_window`]), or `None` without a toolbox or a readable file.
+/// The text is raw, so the Verifier sees a hardcoded secret the finding is about; a caller that
+/// must not show secrets masks it.
+pub(crate) async fn read_finding_snippet(
+    toolbox: Option<&Toolbox>,
+    s: &Suggestion,
+) -> Option<String> {
+    let (center, radius) = snippet_window(s);
+    toolbox?.read_file_snippet(&s.file, center, radius).await
+}
+
 /// Centre and radius of `<code_context>`: [`SNIPPET_RADIUS`] lines around the whole span
 /// `start_line..=line` (just `line` for a single-line finding). `read_file` still caps it.
-pub(crate) fn snippet_window(s: &Suggestion) -> (u32, u32) {
+fn snippet_window(s: &Suggestion) -> (u32, u32) {
     let start = s
         .start_line
         .filter(|&start| start < s.line)

@@ -25,7 +25,7 @@ use crate::prompt::annotate_patch;
 use crate::redact::redact_secrets;
 use crate::text::wrap;
 use crate::tools::Toolbox;
-use crate::verifier::snippet_window;
+use crate::verifier::read_finding_snippet;
 
 /// Enrichment calls that run at the same time.
 const ENRICH_CONCURRENCY: usize = 4;
@@ -146,15 +146,7 @@ async fn enrich_one(
         tracing::debug!(file = %finding.file, line = finding.line, "too close to the deadline; not enriched");
         return None;
     }
-    let snippet = match call.toolbox {
-        Some(toolbox) => {
-            let (center, radius) = snippet_window(finding);
-            toolbox
-                .read_file_snippet(&finding.file, center, radius)
-                .await
-        }
-        None => None,
-    };
+    let snippet = read_finding_snippet(call.toolbox, finding).await;
     let prompt = build_user_prompt(finding, patch, snippet.as_deref());
     let request = call.llm.single_turn(
         "enrich",
