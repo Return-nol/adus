@@ -15,11 +15,10 @@ use tracing::Instrument;
 
 use crate::agent::{AgentConfig, AgentError, AgentTools, LlmContext, SubmitSpec, run_react_loop};
 use crate::parse::{first_json_value, parse_bool_field, parse_u32_field};
-use crate::prompt::{
-    REPO_TOOLS_SLOT, diff_block, repo_tools_sentence, severity_name, truncate_with_marker, wrap,
-};
+use crate::prompt::{REPO_TOOLS_SLOT, diff_block, repo_tools_sentence, severity_name};
 use crate::redact::{log_rationale, redact_secrets};
 use crate::rules_judge::RawShardViolation;
+use crate::text::{truncate_with_marker, wrap};
 use crate::tools::Toolbox;
 
 /// LLM calls of one collector run.

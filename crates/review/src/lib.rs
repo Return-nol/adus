@@ -19,6 +19,7 @@ mod rules_judge;
 mod severity;
 mod small_pr;
 mod specialists;
+mod text;
 mod threads;
 mod tools;
 mod trace;

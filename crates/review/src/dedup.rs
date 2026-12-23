@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::agent::LlmContext;
 use crate::discussion::format_threads;
 use crate::parse::first_json_object;
-use crate::prompt::wrap;
+use crate::text::wrap;
 use crate::verifier::{CandidateFinding, SerializedCandidate};
 
 /// Output cap of the answer (a short list of indices).

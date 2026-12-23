@@ -1,14 +1,14 @@
 //! The PR's existing discussion as model input: which threads to send and how to render them.
 //! Comment bodies are untrusted: they are redacted and cut here, and callers wrap the result
-//! with `prompt::wrap`.
+//! with `text::wrap`.
 
 use std::collections::BTreeSet;
 
 use adus_git::PrThread;
 use serde_json::{Value, json};
 
-use crate::prompt::truncate_with_marker;
 use crate::redact::redact_secrets;
+use crate::text::truncate_with_marker;
 
 /// Most threads sent to Semantic Dedup.
 const MAX_DEDUP_THREADS: usize = 60;

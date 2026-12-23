@@ -28,9 +28,9 @@ use crate::code_index::{
     CodeIndex, IndexState, NOT_READY_TEXT, QUERY_FAILED_TEXT, SYMBOL_FETCH_LIMIT, SymbolQuery,
     UNAVAILABLE_TEXT, render_callers, render_symbols,
 };
-use crate::prompt::truncate_with_marker;
 use crate::redact::redact_secrets;
 use crate::requirements::{self, Requirements};
+use crate::text::truncate_with_marker;
 use crate::workspace::{PathError, RepoPath, RepoWorkspace, is_secret_path};
 
 /// Files larger than this are never read.

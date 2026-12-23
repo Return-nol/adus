@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::agent::LlmContext;
 use crate::parse::first_json_object;
-use crate::prompt::{truncate_with_marker, wrap};
 use crate::redact::redact_secrets;
+use crate::text::{truncate_with_marker, wrap};
 
 /// Part of every cache key: bump it when [`BRIEF_SYSTEM`] or the brief format changes.
 const BRIEF_PROMPT_VERSION: &str = "1";

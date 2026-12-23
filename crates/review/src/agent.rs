@@ -26,8 +26,9 @@ use uuid::Uuid;
 
 use crate::budget::TokenBudget;
 use crate::coverage::{CoverageLedger, PendingSignature};
-use crate::prompt::truncate_with_marker;
 use crate::redact::redact_secrets;
+use crate::text::TRUNCATED_MARKER;
+use crate::text::truncate_with_marker;
 use crate::tools::{ToolOutput, Toolbox, parse_read_header_range};
 use crate::trace;
 
@@ -62,8 +63,6 @@ const VERIFY_WIDEN_BEFORE: u64 = 20;
 const VERIFY_WIDEN_AFTER: u64 = 10;
 /// Tool outputs kept after a context overflow are cut to this many chars.
 const OVERFLOW_TOOL_CHARS: usize = 500;
-/// Appended to a tool output cut after a context overflow.
-pub(crate) const TRUNCATED_MARKER: &str = "\n[output truncated]";
 /// Tool calls kept in [`AgentOutcome::recent_tool_calls`].
 const RECENT_TOOL_CALLS: usize = 20;
 /// Most characters of a call's arguments kept in its summary.

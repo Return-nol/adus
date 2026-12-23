@@ -29,11 +29,12 @@ use crate::finder::FinderPass;
 use crate::parse::{FindingCategory, Suggestion, first_json_value, parse_bool_field};
 use crate::prompt::{
     MAX_DESCRIPTION_CHARS_DIFF_ONLY, REPO_TOOLS_SLOT, diff_block, format_memories,
-    format_pr_description, format_rules, or_none, repo_tools_sentence, wrap,
+    format_pr_description, format_rules, repo_tools_sentence,
 };
 use crate::redact::log_rationale;
 use crate::requirements::{Requirements, quote_found};
 use crate::specialists::SpecialistKind;
+use crate::text::{or_none, wrap};
 use crate::tools::Toolbox;
 
 /// Verifier tasks that run at the same time.

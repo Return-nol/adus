@@ -21,8 +21,9 @@ use crate::agent::LlmContext;
 use crate::parse::{
     CommentableRange, FindingCategory, Suggestion, first_json_object, parse_u32_field,
 };
-use crate::prompt::{annotate_patch, first_sentence_title, wrap};
+use crate::prompt::{annotate_patch, first_sentence_title};
 use crate::redact::redact_secrets;
+use crate::text::wrap;
 use crate::tools::Toolbox;
 use crate::verifier::snippet_window;
 

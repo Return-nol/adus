@@ -36,12 +36,10 @@ use crate::parse::{
     CommentableRange, Suggestion, dedup_exact, keep_valid_batch, parse_dismissed, parse_review_log,
     parse_submit_findings, parse_suggestions, submit_findings_tool_def, validate_batch_anchors,
 };
-use crate::prompt::{
-    DiffBatch, SkipReason, build_finder_system_prompt, build_finder_user_prompt, or_none,
-    truncate_with_marker, wrap,
-};
+use crate::prompt::{DiffBatch, SkipReason, build_finder_system_prompt, build_finder_user_prompt};
 use crate::redact::redact_secrets;
 use crate::specialists::{SpecialistKind, active_specialists};
+use crate::text::{or_none, truncate_with_marker, wrap};
 use crate::tools::Toolbox;
 use crate::verifier::CandidateFinding;
 

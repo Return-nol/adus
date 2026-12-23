@@ -23,8 +23,9 @@ use crate::command::{Command, HELP, MAX_MEMORY_CHARS, parse_command};
 use crate::discussion::format_threads;
 use crate::engine::{Engine, EngineError, chat_error, db_error, is_retryable};
 use crate::parse::first_json_object;
-use crate::prompt::{REPLY_LABEL, adus_body, annotate_patch, truncate_with_marker, wrap};
+use crate::prompt::{REPLY_LABEL, adus_body, annotate_patch};
 use crate::redact::redact_secrets;
+use crate::text::{truncate_with_marker, wrap};
 
 /// Output cap of the answer; OpenAI counts reasoning tokens in it too.
 const REPLY_MAX_TOKENS: u32 = 4_096;

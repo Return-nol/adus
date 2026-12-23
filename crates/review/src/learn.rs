@@ -27,8 +27,8 @@ use crate::command::{MAX_MEMORY_CHARS, authorize};
 use crate::discussion::{MAX_BODY_CHARS, MAX_THREADS_CHARS};
 use crate::engine::{Engine, EngineError, chat_error, db_error, is_retryable};
 use crate::parse::first_json_object;
-use crate::prompt::{truncate_with_marker, wrap};
 use crate::redact::redact_secrets;
+use crate::text::{truncate_with_marker, wrap};
 
 /// Output cap of the curator answer; OpenAI counts reasoning tokens in it too.
 const LEARN_MAX_TOKENS: u32 = 16_384;

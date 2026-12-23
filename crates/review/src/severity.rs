@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::LlmContext;
 use crate::parse::{FindingCategory, Suggestion, first_json_object, parse_severity};
-use crate::prompt::wrap;
+use crate::text::wrap;
 
 /// Output cap of the answer (one short entry per finding).
 const SEVERITY_MAX_TOKENS: u32 = 1_024;

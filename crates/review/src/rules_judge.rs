@@ -19,10 +19,11 @@ use tracing::Instrument;
 
 use crate::finder::FinderPass;
 use crate::parse::{CommentableRange, Suggestion, array_arg, parse_u32_field};
-use crate::prompt::{diff_block, severity_name, wrap};
+use crate::prompt::{diff_block, severity_name};
 use crate::redact::redact_secrets;
 use crate::rules_evidence::{EvidenceVerdict, RuleEvidenceContext, verify_rule_candidate};
 use crate::specialists::SpecialistKind;
+use crate::text::wrap;
 use crate::verifier::CandidateFinding;
 
 /// Shard calls in flight at once.
