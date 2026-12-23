@@ -90,11 +90,11 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 1.3 `llm.rs`: `LlmContext`, `AgentLlm`, `chat_single_turn` (from `agent`), `is_retryable` (from `engine`). Removes `tools` → `requirements` → `agent` → `tools` and `verifier` → `engine`.
 - [x] 1.4 `error.rs`: `EngineError`, `db_error`, `chat_error`, `timed_out` (from `engine`). Re-export `EngineError` from `engine`.
 - [x] 1.5 Move `RawShardViolation` from `rules_judge` to `rules_evidence`.
-- [ ] Verify: `cargo test -p adus-review -j 2`, `cargo test -p adus -p adus-server -j 2`, clippy, string list identical.
+- [x] Verify: `cargo test -p adus-review -j 2`, `cargo test -p adus -p adus-server -j 2`, clippy, string list identical.
 
 ### Phase 2: Engine
 
-- [ ] 2.1 Move into submodules, no logic change:
+- [x] 2.1 Move into submodules, no logic change:
   - `engine/access.rs`: `connection`, `provider`, `models`, `fetch_error`, `post_error`, `unauthorized`, and `reply_error` (from `command.rs`).
   - `engine/targets.rs`: `prepare_targets`, `TargetInput`, `PreparedTargets`, `TargetPrep`, `Target`, `full_targets`, `incremental_targets`, `ignore_matcher`.
   - `engine/output.rs`: `ReviewOutput`, `build_review_output`, `inline_body`, `redact_owned`, `record_threads`.
