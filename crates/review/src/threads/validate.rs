@@ -309,7 +309,7 @@ impl Engine {
     }
 
     /// Closes `row`'s thread as fixed and says so (within the reply cap). False when the provider
-    /// did not take the status, so nothing was changed.
+    /// did not take the status; the caller still marks the row validated.
     async fn apply_fixed_validation(
         &self,
         ctx: PrContext<'_>,

@@ -125,7 +125,7 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 3.4 Split `thread_reply` (189 lines) into: sync the human status, build the prompt, decide the outcome (pure). Applying it stays inline: it is short and its order matters.
 - [x] 3.5 `learn.rs`: extract `store_learned` from `learn_pr` and a per-item `valid_memory` from `valid_memories`.
 - [x] Verify: `cargo test -p adus-review --test threads --test learn --test command -j 2`, clippy, string list explained.
-- [ ] Review: fresh read-only reviewer over the Phase 3 commits.
+- [x] Review: fresh read-only reviewer over the Phase 3 commits. No Critical or Important findings; two comments corrected. Accepted: `validate_open_threads` measures all items before the first LLM call instead of between calls (same batches).
 
 ### Phase 4: Finder, tools, prompt
 

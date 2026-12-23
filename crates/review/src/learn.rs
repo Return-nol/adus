@@ -601,7 +601,7 @@ fn valid_memories(
 
 /// One proposed memory cleaned and checked: a usable content, the fields its kind requires, and at
 /// least one source that supports it. `None` drops it. An update target is claimed by the first
-/// memory that names it.
+/// accepted memory that names it.
 fn valid_memory(
     item: CuratedMemory,
     threads: &[CuratorThread<'_>],
