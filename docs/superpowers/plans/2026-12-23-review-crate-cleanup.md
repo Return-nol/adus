@@ -133,7 +133,7 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 4.2 `finder/outcome.rs`: `collect_candidates`, `all_failed`, `generalist_retry`, `push_once`, `count_by_origin`, `finder_steps_and_refusals`, `FinderStats`.
 - [x] 4.3 Extract the second pass from `run_task` into `synthesis_rescue`. Use one helper for "full tools and Generalist or Bug", now written in both `run_task` and `run_one`.
 - [x] 4.4 `tools.rs`: move tool definitions to `tools/defs.rs`, call parsing to `tools/call.rs`, and grep, list, find and walking to `tools/search.rs`. `Toolbox`, the cache and file reading stay.
-- [ ] 4.5 `comment.rs`: posted-comment formatting from `prompt.rs` (the comment envelope, `apply_precedent`, `format_inline`, `format_summary`). Put `severity_name` beside its inverse `parse_severity`.
+- [x] 4.5 `comment.rs`: posted-comment formatting from `prompt.rs` (the comment envelope, `apply_precedent`, `format_inline`, `format_summary`). Put `severity_name` beside its inverse `parse_severity`.
 - [ ] Verify: `cargo test -p adus-review -j 2`, clippy, string list identical.
 
 ### Phase 5: Small duplicates

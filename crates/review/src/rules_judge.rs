@@ -18,8 +18,8 @@ use tokio::time::Instant;
 use tracing::Instrument;
 
 use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion};
-use crate::parse::{array_arg, parse_u32_field};
-use crate::prompt::{diff_block, severity_name};
+use crate::parse::{array_arg, parse_u32_field, severity_name};
+use crate::prompt::diff_block;
 use crate::redact::redact_secrets;
 use crate::rules_evidence::{
     EvidenceVerdict, RawShardViolation, RuleEvidenceContext, verify_rule_candidate,

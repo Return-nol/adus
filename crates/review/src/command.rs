@@ -10,9 +10,9 @@ use adus_db::users::{self, User};
 use adus_queue::Queue;
 use sqlx::PgPool;
 
+use crate::comment::{REPLY_LABEL, adus_body};
 use crate::engine::Engine;
 use crate::error::{EngineError, db_error};
-use crate::prompt::{REPLY_LABEL, adus_body};
 
 const MENTION: &str = "@adudu";
 /// Batas panjang isi `remember`, dalam karakter.

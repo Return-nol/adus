@@ -2,6 +2,7 @@ mod agent;
 mod budget;
 mod code_index;
 pub mod command;
+mod comment;
 mod coverage;
 mod dedup;
 mod discussion;

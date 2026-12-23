@@ -108,6 +108,15 @@ pub(crate) fn parse_severity(text: &str) -> Option<Severity> {
     }
 }
 
+/// The inverse of [`parse_severity`].
+pub(crate) fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Critical => "critical",
+    }
+}
+
 /// One finding object, lean (`file`, `line`, `body`, optional `start_line` and `category`) or
 /// legacy (with `title`, `severity` and `suggestion`). `None` without a non-blank `file`, a valid
 /// `line`, or a `body`.

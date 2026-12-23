@@ -11,8 +11,8 @@ use adus_git::{FileDiff, InlineComment, PostedComment};
 use uuid::Uuid;
 
 use super::Engine;
+use crate::comment::format_inline;
 use crate::finding::Suggestion;
-use crate::prompt::format_inline;
 use crate::redact::{REDACTED, contains_secret, redact_secrets};
 use crate::tools::Toolbox;
 

@@ -36,9 +36,9 @@ use self::output::{ReviewOutput, redact_owned};
 use self::stages::{Deadlines, Stages};
 use self::targets::TargetPrep;
 use crate::budget::TokenBudget;
+use crate::comment::{REPLY_LABEL, ReviewNotes, adus_body, format_summary};
 pub use crate::error::EngineError;
 use crate::error::{db_error, timed_out};
-use crate::prompt::{REPLY_LABEL, ReviewNotes, adus_body, format_summary};
 use crate::small_pr::is_small_pr;
 use crate::workspace::RepoCloner;
 

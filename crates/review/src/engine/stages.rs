@@ -24,6 +24,7 @@ use super::targets::PreparedTargets;
 use super::{CODEGRAPH_INDEX_TIMEOUT, Engine};
 use crate::budget::TokenBudget;
 use crate::code_index::CodeIndex;
+use crate::comment::{ReviewNotes, apply_precedent};
 use crate::dedup::{DedupOutcome, deduplicate_findings};
 use crate::discussion::threads_for_dedup;
 use crate::enrich::enrich_suggestions;
@@ -33,7 +34,7 @@ use crate::finder::{
 };
 use crate::finding::{CandidateFinding, Suggestion};
 use crate::llm::LlmContext;
-use crate::prompt::{MAX_BATCH_CHARS, ReviewNotes, apply_precedent, batch_targets};
+use crate::prompt::{MAX_BATCH_CHARS, batch_targets};
 use crate::repo_instructions::load_repo_instructions;
 use crate::requirements::{self, LoadInput, Requirements};
 use crate::rules_evidence::RuleEvidenceContext;

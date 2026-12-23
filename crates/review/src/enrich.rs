@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
 
+use crate::comment::first_sentence_title;
 use crate::finding::{CommentableRange, FindingCategory, Suggestion};
 use crate::llm::LlmContext;
 use crate::parse::{first_json_object, parse_u32_field};
-use crate::prompt::{annotate_patch, first_sentence_title};
+use crate::prompt::annotate_patch;
 use crate::redact::redact_secrets;
 use crate::text::wrap;
 use crate::tools::Toolbox;

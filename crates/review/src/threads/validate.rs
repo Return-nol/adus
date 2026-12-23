@@ -15,11 +15,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{clean, code_context, human_outcome, thread_ref};
+use crate::comment::{REPLY_LABEL, adus_body};
 use crate::engine::Engine;
 use crate::engine::access::PrContext;
 use crate::llm::{LlmContext, is_retryable};
 use crate::parse::first_json_object;
-use crate::prompt::{REPLY_LABEL, adus_body};
 use crate::redact::redact_secrets;
 use crate::text::{truncate_with_marker, wrap};
 

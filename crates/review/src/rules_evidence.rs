@@ -15,8 +15,8 @@ use tracing::Instrument;
 
 use crate::agent::{AgentConfig, AgentError, AgentTools, SubmitSpec, run_react_loop};
 use crate::llm::LlmContext;
-use crate::parse::{first_json_value, parse_bool_field, parse_u32_field};
-use crate::prompt::{REPO_TOOLS_SLOT, diff_block, repo_tools_sentence, severity_name};
+use crate::parse::{first_json_value, parse_bool_field, parse_u32_field, severity_name};
+use crate::prompt::{REPO_TOOLS_SLOT, diff_block, repo_tools_sentence};
 use crate::redact::{log_rationale, redact_secrets};
 use crate::text::{truncate_with_marker, wrap};
 use crate::tools::Toolbox;

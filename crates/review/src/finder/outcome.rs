@@ -8,11 +8,12 @@ use adus_llm::router::ChatError;
 
 use super::{FinderFailure, FinderRun, FinderTask, SynthesisSkipped, batch_allowed};
 use crate::agent::{AgentError, AgentOutcome};
+use crate::comment::ReviewNotes;
 use crate::error::{EngineError, chat_error, timed_out};
 use crate::finding::{CandidateFinding, CommentableRange, FinderPass};
 use crate::llm::is_retryable;
 use crate::parse::{dedup_exact, keep_valid_batch};
-use crate::prompt::{DiffBatch, ReviewNotes, SkipReason};
+use crate::prompt::{DiffBatch, SkipReason};
 
 /// What the Finder stage leaves for the stage log and the budget warning.
 pub(crate) struct FinderStats {
