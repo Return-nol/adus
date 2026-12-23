@@ -355,14 +355,7 @@ impl Engine {
 
     /// [`Engine::validate_open_threads`] within `validate_timeout`; never fails the review.
     async fn validate_push(&self, run: ReviewRun<'_>, fast: (Uuid, &str)) -> usize {
-        let PrContext {
-            git,
-            repo_ref,
-            repo,
-            pr,
-            ..
-        } = run.ctx;
-        let validate = self.validate_open_threads(git, repo_ref, repo, pr, fast, run.settings);
+        let validate = self.validate_open_threads(run.ctx, fast, run.settings);
         match tokio::time::timeout(self.validate_timeout, validate).await {
             Ok(count) => count,
             Err(_) => {
