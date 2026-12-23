@@ -22,10 +22,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::agent::LlmContext;
 use crate::command::{MAX_MEMORY_CHARS, authorize};
 use crate::discussion::{MAX_BODY_CHARS, MAX_THREADS_CHARS};
-use crate::engine::{Engine, EngineError, chat_error, db_error, is_retryable};
+use crate::engine::{Engine, EngineError, chat_error, db_error};
+use crate::llm::{LlmContext, is_retryable};
 use crate::parse::first_json_object;
 use crate::redact::redact_secrets;
 use crate::text::{truncate_with_marker, wrap};

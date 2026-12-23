@@ -37,7 +37,6 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::agent::LlmContext;
 use crate::budget::TokenBudget;
 use crate::code_index::CodeIndex;
 use crate::dedup::{DedupOutcome, deduplicate_findings};
@@ -48,6 +47,7 @@ use crate::finder::{
     count_by_origin, finder_steps_and_refusals, run_finder,
 };
 use crate::finding::{CandidateFinding, CommentableRange, Suggestion};
+use crate::llm::LlmContext;
 use crate::prompt::{
     MAX_BATCH_CHARS, ManifestFile, REPLY_LABEL, SkipReason, adus_body, apply_precedent,
     batch_targets, build_manifest, format_inline, format_summary,
@@ -1375,14 +1375,6 @@ fn redact_owned(text: String) -> (String, bool) {
         return (masked, true);
     }
     (text, false)
-}
-
-/// `AllKeysFailed`, `NoKeys` and `Internal` may pass when the job is retried later.
-pub(crate) fn is_retryable(err: &ChatError) -> bool {
-    matches!(
-        err,
-        ChatError::AllKeysFailed { .. } | ChatError::NoKeys | ChatError::Internal(_)
-    )
 }
 
 /// Matcher daftar ignore. Daftar tersimpan yang tidak valid tidak boleh menggagalkan review:

@@ -10,6 +10,7 @@ mod enrich;
 pub mod finder;
 mod finding;
 mod learn;
+mod llm;
 mod parse;
 mod prompt;
 mod redact;

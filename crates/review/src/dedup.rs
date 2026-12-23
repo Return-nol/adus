@@ -8,9 +8,9 @@ use adus_git::PrThread;
 use adus_llm::ReasoningEffort;
 use serde::Deserialize;
 
-use crate::agent::LlmContext;
 use crate::discussion::format_threads;
 use crate::finding::CandidateFinding;
+use crate::llm::LlmContext;
 use crate::parse::first_json_object;
 use crate::text::wrap;
 use crate::verifier::SerializedCandidate;

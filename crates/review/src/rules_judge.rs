@@ -460,8 +460,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::agent::LlmContext;
     use crate::budget::TokenBudget;
+    use crate::llm::LlmContext;
     use crate::test_support::{ScriptedChat, call, rule, text_turn, tools_turn, user_text};
     use crate::tools::Toolbox;
     use crate::workspace::RepoWorkspace;

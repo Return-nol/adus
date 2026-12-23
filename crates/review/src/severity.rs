@@ -7,8 +7,8 @@ use adus_core::types::Severity;
 use adus_llm::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::LlmContext;
 use crate::finding::{FindingCategory, Suggestion};
+use crate::llm::LlmContext;
 use crate::parse::{first_json_object, parse_severity};
 use crate::text::wrap;
 

@@ -21,11 +21,9 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use tracing::Instrument;
 
-use crate::agent::{
-    AgentConfig, AgentError, AgentOutcome, AgentTools, LlmContext, SubmitSpec, run_react_loop,
-};
-use crate::engine::is_retryable;
+use crate::agent::{AgentConfig, AgentError, AgentOutcome, AgentTools, SubmitSpec, run_react_loop};
 use crate::finding::{CandidateFinding, FinderPass, FindingCategory, Suggestion};
+use crate::llm::{LlmContext, is_retryable};
 use crate::parse::{first_json_value, parse_bool_field};
 use crate::prompt::{
     MAX_DESCRIPTION_CHARS_DIFF_ONLY, REPO_TOOLS_SLOT, diff_block, format_memories,

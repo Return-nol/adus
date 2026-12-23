@@ -18,10 +18,10 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::agent::LlmContext;
 use crate::command::{Command, HELP, MAX_MEMORY_CHARS, parse_command};
 use crate::discussion::format_threads;
-use crate::engine::{Engine, EngineError, chat_error, db_error, is_retryable};
+use crate::engine::{Engine, EngineError, chat_error, db_error};
+use crate::llm::{LlmContext, is_retryable};
 use crate::parse::first_json_object;
 use crate::prompt::{REPLY_LABEL, adus_body, annotate_patch};
 use crate::redact::redact_secrets;

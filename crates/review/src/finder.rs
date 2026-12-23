@@ -26,13 +26,12 @@ use serde_json::Value;
 use tokio::time::Instant;
 use tracing::Instrument;
 
-use crate::agent::{
-    AgentConfig, AgentError, AgentOutcome, AgentTools, LlmContext, SubmitSpec, run_react_loop,
-};
+use crate::agent::{AgentConfig, AgentError, AgentOutcome, AgentTools, SubmitSpec, run_react_loop};
 use crate::budget::TokenBudget;
 use crate::coverage::CoverageLedger;
-use crate::engine::{EngineError, chat_error, is_retryable, timed_out};
+use crate::engine::{EngineError, chat_error, timed_out};
 use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion};
+use crate::llm::{LlmContext, is_retryable};
 use crate::parse::{
     dedup_exact, keep_valid_batch, parse_dismissed, parse_review_log, parse_submit_findings,
     parse_suggestions, submit_findings_tool_def, validate_batch_anchors,
@@ -1071,8 +1070,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::agent::AgentLlm;
     use crate::finding::CommentableRange;
+    use crate::llm::AgentLlm;
     use crate::test_support::{ScriptedChat, call, msg_text, text_turn, tools_turn, user_text};
     use crate::workspace::RepoWorkspace;
 
