@@ -8,7 +8,8 @@ use adus_llm::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::LlmContext;
-use crate::parse::{FindingCategory, Suggestion, first_json_object, parse_severity};
+use crate::finding::{FindingCategory, Suggestion};
+use crate::parse::{first_json_object, parse_severity};
 use crate::text::wrap;
 
 /// Output cap of the answer (one short entry per finding).

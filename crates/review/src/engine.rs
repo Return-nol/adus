@@ -47,7 +47,7 @@ use crate::finder::{
     FinderFailure, FinderInput, FinderLlm, FinderStats, SynthesisSkipped, collect_candidates,
     count_by_origin, finder_steps_and_refusals, run_finder,
 };
-use crate::parse::{CommentableRange, Suggestion};
+use crate::finding::{CandidateFinding, CommentableRange, Suggestion};
 use crate::prompt::{
     MAX_BATCH_CHARS, ManifestFile, REPLY_LABEL, SkipReason, adus_body, apply_precedent,
     batch_targets, build_manifest, format_inline, format_summary,
@@ -60,7 +60,7 @@ use crate::rules_judge::{ShardedRulesOutput, run_sharded_rules};
 use crate::severity::{classify_severity, fill_unclassified};
 use crate::small_pr::is_small_pr;
 use crate::tools::Toolbox;
-use crate::verifier::{CandidateFinding, VerificationReport, VerifyInput, verify_candidates};
+use crate::verifier::{VerificationReport, VerifyInput, verify_candidates};
 use crate::workspace::{RepoCloner, RepoWorkspace, WorkspaceError};
 
 /// Budget of one Generalist review (`Engine::review_timeout`), small PRs included.

@@ -27,8 +27,7 @@ use uuid::Uuid;
 use crate::budget::TokenBudget;
 use crate::coverage::{CoverageLedger, PendingSignature};
 use crate::redact::redact_secrets;
-use crate::text::TRUNCATED_MARKER;
-use crate::text::truncate_with_marker;
+use crate::text::{TRUNCATED_MARKER, truncate_with_marker};
 use crate::tools::{ToolOutput, Toolbox, parse_read_header_range};
 use crate::trace;
 

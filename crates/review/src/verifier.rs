@@ -25,15 +25,14 @@ use crate::agent::{
     AgentConfig, AgentError, AgentOutcome, AgentTools, LlmContext, SubmitSpec, run_react_loop,
 };
 use crate::engine::is_retryable;
-use crate::finder::FinderPass;
-use crate::parse::{FindingCategory, Suggestion, first_json_value, parse_bool_field};
+use crate::finding::{CandidateFinding, FinderPass, FindingCategory, Suggestion};
+use crate::parse::{first_json_value, parse_bool_field};
 use crate::prompt::{
     MAX_DESCRIPTION_CHARS_DIFF_ONLY, REPO_TOOLS_SLOT, diff_block, format_memories,
     format_pr_description, format_rules, repo_tools_sentence,
 };
 use crate::redact::log_rationale;
 use crate::requirements::{Requirements, quote_found};
-use crate::specialists::SpecialistKind;
 use crate::text::{or_none, wrap};
 use crate::tools::Toolbox;
 
@@ -53,31 +52,6 @@ const VERDICT_MAX_TOKENS: u32 = 2_048;
 const SUBMIT_VERDICT: &str = "submit_verdict";
 /// Every Verifier call uses the primary model at this effort, the Finder's own.
 const VERIFY_EFFORT: ReasoningEffort = ReasoningEffort::High;
-
-/// A finding from a Finder agent, waiting for verification.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CandidateFinding {
-    pub suggestion: Suggestion,
-    /// The Finder role that reported it (`Generalist` as a placeholder for a Sharded Rules
-    /// finding, which no Finder role reported).
-    pub specialist: SpecialistKind,
-    /// The Finder opened its file with `read_file` (in Pass 1 or Pass 2).
-    pub investigated_by_finder: bool,
-    /// The pass that produced it.
-    pub origin: FinderPass,
-}
-
-impl AsRef<Suggestion> for CandidateFinding {
-    fn as_ref(&self) -> &Suggestion {
-        &self.suggestion
-    }
-}
-
-impl AsMut<Suggestion> for CandidateFinding {
-    fn as_mut(&mut self) -> &mut Suggestion {
-        &mut self.suggestion
-    }
-}
 
 /// JSON shape shared by the Verifier (`<candidate>`) and Dedup (`<findings>`).
 #[derive(Serialize)]
@@ -987,6 +961,7 @@ mod tests {
     use super::*;
     use crate::budget::TokenBudget;
     use crate::redact::RATIONALE_LOG_CHARS;
+    use crate::specialists::SpecialistKind;
     use crate::test_support::{
         Reply, RoutedChat, answer, call, full_msg_text, is_for, memory, rule, text_turn,
         tool_names, tools_turn, user_text,

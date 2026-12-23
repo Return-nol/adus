@@ -4,7 +4,7 @@
 
 use adus_core::types::ReviewMode;
 
-use crate::parse::FindingCategory;
+use crate::finding::FindingCategory;
 
 /// Which Finder agent reviews a batch. Its `<Role>` block ends the Finder system prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

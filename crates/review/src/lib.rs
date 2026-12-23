@@ -8,6 +8,7 @@ mod discussion;
 pub mod engine;
 mod enrich;
 pub mod finder;
+mod finding;
 mod learn;
 mod parse;
 mod prompt;

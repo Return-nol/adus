@@ -86,7 +86,7 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 ### Phase 1: Shared modules (moves only)
 
 - [x] 1.1 `text.rs`: `wrap`, `or_none`, `truncate_with_marker` (from `prompt`), `TRUNCATED_MARKER` (from `agent`). Removes `redact` → `prompt` and `trace` → `agent`.
-- [ ] 1.2 `finding.rs`: `Suggestion`, `FindingCategory`, `CommentableRange` (from `parse`), `CandidateFinding` (from `verifier`), `FinderPass` (from `finder`). Removes `verifier` ↔ `finder`. A small `finding` ↔ `specialists` cycle remains (`SpecialistKind` / `FindingCategory`); accept it.
+- [x] 1.2 `finding.rs`: `Suggestion`, `FindingCategory`, `CommentableRange` (from `parse`), `CandidateFinding` (from `verifier`), `FinderPass` (from `finder`). Removes `verifier` ↔ `finder`. A small `finding` ↔ `specialists` cycle remains (`SpecialistKind` / `FindingCategory`); accept it.
 - [ ] 1.3 `llm.rs`: `LlmContext`, `AgentLlm`, `chat_single_turn` (from `agent`), `is_retryable` (from `engine`). Removes `tools` → `requirements` → `agent` → `tools` and `verifier` → `engine`.
 - [ ] 1.4 `error.rs`: `EngineError`, `db_error`, `chat_error`, `timed_out` (from `engine`). Re-export `EngineError` from `engine`.
 - [ ] 1.5 Move `RawShardViolation` from `rules_judge` to `rules_evidence`.

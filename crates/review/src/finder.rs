@@ -32,16 +32,16 @@ use crate::agent::{
 use crate::budget::TokenBudget;
 use crate::coverage::CoverageLedger;
 use crate::engine::{EngineError, chat_error, is_retryable, timed_out};
+use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion};
 use crate::parse::{
-    CommentableRange, Suggestion, dedup_exact, keep_valid_batch, parse_dismissed, parse_review_log,
-    parse_submit_findings, parse_suggestions, submit_findings_tool_def, validate_batch_anchors,
+    dedup_exact, keep_valid_batch, parse_dismissed, parse_review_log, parse_submit_findings,
+    parse_suggestions, submit_findings_tool_def, validate_batch_anchors,
 };
 use crate::prompt::{DiffBatch, SkipReason, build_finder_system_prompt, build_finder_user_prompt};
 use crate::redact::redact_secrets;
 use crate::specialists::{SpecialistKind, active_specialists};
 use crate::text::{or_none, truncate_with_marker, wrap};
 use crate::tools::Toolbox;
-use crate::verifier::CandidateFinding;
 
 /// Diff batches reviewed at the same time (SPEC.md §8.4).
 const BATCH_CONCURRENCY: usize = 2;
@@ -147,30 +147,6 @@ pub(crate) fn batch_allowed<'a>(
             Some((path, range))
         })
         .collect()
-}
-
-/// Which pass produced a finding: one of the Finder's, or the Sharded Rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FinderPass {
-    Pass1,
-    /// The second, `synthesis-rescue` pass.
-    SynthesisRescue,
-    /// Recovered from a pass's prose by the fast model.
-    ProseRecovery,
-    /// A team-rule violation the Sharded Rules verified with evidence (`rules_judge.rs`); it
-    /// skips the Verifier.
-    ShardedRules,
-}
-
-impl FinderPass {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Pass1 => "pass1",
-            Self::SynthesisRescue => "synthesis_rescue",
-            Self::ProseRecovery => "prose_recovery",
-            Self::ShardedRules => "sharded_rules",
-        }
-    }
 }
 
 /// Why a `Generalist` or `Bug` agent with the repository tools did not run Pass 2.
@@ -1096,7 +1072,7 @@ mod tests {
 
     use super::*;
     use crate::agent::AgentLlm;
-    use crate::parse::CommentableRange;
+    use crate::finding::CommentableRange;
     use crate::test_support::{ScriptedChat, call, msg_text, text_turn, tools_turn, user_text};
     use crate::workspace::RepoWorkspace;
 

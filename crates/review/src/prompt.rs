@@ -9,7 +9,7 @@ use adus_db::rules::{Rule, rule_matches_path};
 use adus_git::diff::hunk_right_start;
 use adus_git::{FileDiff, FileStatus, PullRequest};
 
-use crate::parse::Suggestion;
+use crate::finding::Suggestion;
 use crate::specialists::SpecialistKind;
 use crate::text::{or_none, truncate_with_marker, wrap};
 
@@ -754,7 +754,7 @@ pub(crate) fn format_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::FindingCategory;
+    use crate::finding::FindingCategory;
     use crate::test_support::{memory, rule};
     use adus_git::FileStatus;
     use adus_git::diff::commentable_lines;

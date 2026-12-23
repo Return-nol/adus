@@ -10,9 +10,10 @@ use serde::Deserialize;
 
 use crate::agent::LlmContext;
 use crate::discussion::format_threads;
+use crate::finding::CandidateFinding;
 use crate::parse::first_json_object;
 use crate::text::wrap;
-use crate::verifier::{CandidateFinding, SerializedCandidate};
+use crate::verifier::SerializedCandidate;
 
 /// Output cap of the answer (a short list of indices).
 const DEDUP_MAX_TOKENS: u32 = 1_024;
@@ -183,8 +184,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::finder::FinderPass;
-    use crate::parse::Suggestion;
+    use crate::finding::FinderPass;
+    use crate::finding::Suggestion;
     use crate::redact::REDACTED;
     use crate::specialists::SpecialistKind;
     use crate::test_support::{ScriptedChat, text_turn, user_text};
