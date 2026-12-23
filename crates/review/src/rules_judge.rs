@@ -21,7 +21,9 @@ use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion}
 use crate::parse::{array_arg, parse_u32_field};
 use crate::prompt::{diff_block, severity_name};
 use crate::redact::redact_secrets;
-use crate::rules_evidence::{EvidenceVerdict, RuleEvidenceContext, verify_rule_candidate};
+use crate::rules_evidence::{
+    EvidenceVerdict, RawShardViolation, RuleEvidenceContext, verify_rule_candidate,
+};
 use crate::specialists::SpecialistKind;
 use crate::text::wrap;
 
@@ -61,21 +63,6 @@ Answer with one JSON object and nothing else:
 number>, \"start_line\": <optional first line of a multi-line violation>, \"claim\": \"<which \
 rule is broken and how, naming the code>\"}]}
 Use an empty list when no rule is violated. `line` should be a \"+\" row of the diff.";
-
-/// A rule violation claimed by a shard call, anchored to a line of the file's diff.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RawShardViolation {
-    /// Zero-based index into the `matching_rules` slice given to [`build_shard_prompts`].
-    pub rule_index: usize,
-    /// A `+` line of the file's diff (new-file numbering).
-    pub line: u32,
-    /// First line of a multi-line violation, always before `line` in the same hunk.
-    pub start_line: Option<u32>,
-    pub claim: String,
-    /// The line the model cited when it was not a `+` line and `line` was moved to the nearest
-    /// one; `None` when `line` is what the model cited.
-    pub cited_line: Option<u32>,
-}
 
 /// `(system, user)` prompts that judge `matching_rules` against one changed file. Rules are
 /// numbered `[1]..[n]` in slice order, which is what `rule_id` in the reply refers to.

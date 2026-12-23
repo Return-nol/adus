@@ -89,7 +89,7 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 1.2 `finding.rs`: `Suggestion`, `FindingCategory`, `CommentableRange` (from `parse`), `CandidateFinding` (from `verifier`), `FinderPass` (from `finder`). Removes `verifier` ↔ `finder`. A small `finding` ↔ `specialists` cycle remains (`SpecialistKind` / `FindingCategory`); accept it.
 - [x] 1.3 `llm.rs`: `LlmContext`, `AgentLlm`, `chat_single_turn` (from `agent`), `is_retryable` (from `engine`). Removes `tools` → `requirements` → `agent` → `tools` and `verifier` → `engine`.
 - [x] 1.4 `error.rs`: `EngineError`, `db_error`, `chat_error`, `timed_out` (from `engine`). Re-export `EngineError` from `engine`.
-- [ ] 1.5 Move `RawShardViolation` from `rules_judge` to `rules_evidence`.
+- [x] 1.5 Move `RawShardViolation` from `rules_judge` to `rules_evidence`.
 - [ ] Verify: `cargo test -p adus-review -j 2`, `cargo test -p adus -p adus-server -j 2`, clippy, string list identical.
 
 ### Phase 2: Engine

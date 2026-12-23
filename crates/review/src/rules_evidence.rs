@@ -18,7 +18,6 @@ use crate::llm::LlmContext;
 use crate::parse::{first_json_value, parse_bool_field, parse_u32_field};
 use crate::prompt::{REPO_TOOLS_SLOT, diff_block, repo_tools_sentence, severity_name};
 use crate::redact::{log_rationale, redact_secrets};
-use crate::rules_judge::RawShardViolation;
 use crate::text::{truncate_with_marker, wrap};
 use crate::tools::Toolbox;
 
@@ -64,6 +63,21 @@ pub(crate) enum EvidenceVerdict {
     ToolsUnsupported,
     /// Dropped for another reason: the judge's verdict, or why the loop could not finish.
     Rejected(&'static str),
+}
+
+/// A rule violation claimed by a shard call, anchored to a line of the file's diff.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RawShardViolation {
+    /// Zero-based index into the `matching_rules` slice given to `rules_judge::build_shard_prompts`.
+    pub rule_index: usize,
+    /// A `+` line of the file's diff (new-file numbering).
+    pub line: u32,
+    /// First line of a multi-line violation, always before `line` in the same hunk.
+    pub start_line: Option<u32>,
+    pub claim: String,
+    /// The line the model cited when it was not a `+` line and `line` was moved to the nearest
+    /// one; `None` when `line` is what the model cited.
+    pub cited_line: Option<u32>,
 }
 
 /// Where the evidence loop talks to the model and reads the repository.
