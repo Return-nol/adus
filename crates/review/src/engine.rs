@@ -7,7 +7,7 @@
 //! stages, `engine/output.rs` builds the comments, and `engine/access.rs` holds the connection,
 //! model and error helpers every job uses.
 
-mod access;
+pub(crate) mod access;
 mod output;
 mod stages;
 mod targets;
@@ -30,6 +30,7 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use self::access::PrContext;
 use self::output::{ReviewOutput, redact_owned};
 use self::stages::{Deadlines, Stages};
 use self::targets::{TargetInput, TargetPrep};
@@ -263,6 +264,13 @@ impl Engine {
             }
             Err(err) => return Err(self.fetch_error(&conn, err).await),
         };
+        let ctx = PrContext {
+            conn: &conn,
+            git: git.as_ref(),
+            repo_ref: &repo_ref,
+            repo,
+            pr: &pr,
+        };
         reviews::set_running(&self.db, review_id, &pr.base_sha, &pr.head_sha)
             .await
             .map_err(db_error)?;
@@ -365,13 +373,9 @@ impl Engine {
         let rest = async {
             let mut targets = match self
                 .prepare_targets(TargetInput {
-                    conn: &conn,
-                    git: git.as_ref(),
-                    repo_ref: &repo_ref,
-                    repo_id: repo.id,
+                    ctx,
                     pr_number,
                     review_id,
-                    pr: &pr,
                     trigger,
                     settings: &settings,
                 })
@@ -421,10 +425,7 @@ impl Engine {
                 repository_id: Some(repo.id),
             };
             let stages = Stages {
-                conn: &conn,
-                git: git.as_ref(),
-                repo_ref: &repo_ref,
-                pr: &pr,
+                ctx,
                 mode,
                 provider_id,
                 primary_model: &primary_model,

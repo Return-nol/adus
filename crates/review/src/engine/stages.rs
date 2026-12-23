@@ -7,11 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adus_core::types::{ReviewMode, normalize_path};
-use adus_db::connections::Connection;
 use adus_db::memories::Memory;
 use adus_db::plugins;
 use adus_db::rules::Rule;
-use adus_git::{FileDiff, GitProvider, PrThread, PullRequest, RepoRef};
+use adus_git::{FileDiff, PrThread};
 use adus_llm::ReasoningEffort;
 use adus_llm::router::{ChatService, UsageContext};
 use adus_plugins::catalog::PluginId;
@@ -20,6 +19,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::access::PrContext;
 use super::output::{ReviewOutput, build_review_output};
 use super::{CODEGRAPH_INDEX_TIMEOUT, Engine};
 use crate::budget::TokenBudget;
@@ -83,10 +83,7 @@ impl Deadlines {
 
 /// Everything the LLM stages of one review share.
 pub(super) struct Stages<'a> {
-    pub(super) conn: &'a Connection,
-    pub(super) git: &'a dyn GitProvider,
-    pub(super) repo_ref: &'a RepoRef,
-    pub(super) pr: &'a PullRequest,
+    pub(super) ctx: PrContext<'a>,
     pub(super) mode: ReviewMode,
     pub(super) provider_id: Uuid,
     /// Finder and Verifier model.
@@ -150,10 +147,10 @@ impl Engine {
             let loaded = if s.requirements_context {
                 let load = requirements::load(LoadInput {
                     db: &self.db,
-                    connection_id: s.conn.id,
-                    git: s.git,
-                    repo: s.repo_ref,
-                    pr: s.pr,
+                    connection_id: s.ctx.conn.id,
+                    git: s.ctx.git,
+                    repo: s.ctx.repo_ref,
+                    pr: s.ctx.pr,
                     changed_paths,
                     llm: s.fast_llm(self.chat.as_ref()),
                 });
@@ -207,7 +204,7 @@ impl Engine {
             fallback_reason = Some("small_pr");
             None
         } else {
-            s.git.clone_spec(s.repo_ref, s.pr)
+            s.ctx.git.clone_spec(s.ctx.repo_ref, s.ctx.pr)
         };
         let workspace = match clone_spec {
             None => None,
@@ -216,7 +213,7 @@ impl Engine {
                 match tokio::time::timeout_at(s.deadlines.finder, clone).await {
                     Ok(Ok(workspace)) => Some(Arc::new(workspace)),
                     Ok(Err(WorkspaceError::Unauthorized)) => {
-                        return Err(self.unauthorized(s.conn).await);
+                        return Err(self.unauthorized(s.ctx.conn).await);
                     }
                     Ok(Err(err)) => {
                         tracing::warn!(error = %err, "clone failed; reviewing the diff only");
@@ -247,7 +244,7 @@ impl Engine {
         };
 
         let input = FinderInput {
-            pr: s.pr,
+            pr: s.ctx.pr,
             manifest,
             batches: &batches,
             allowed: &allowed,
@@ -327,7 +324,7 @@ impl Engine {
                 verify_candidates(
                     s.primary_llm(self.chat.as_ref()),
                     VerifyInput {
-                        pr: s.pr,
+                        pr: s.ctx.pr,
                         manifest,
                         candidates,
                         targets: &files,

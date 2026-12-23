@@ -8,11 +8,21 @@ use adus_db::ai;
 use adus_db::connections::{self, Connection, ConnectionStatus};
 use adus_db::repositories::Repository;
 use adus_db::settings::Settings;
-use adus_git::{GitError, GitProvider, RepoRef};
+use adus_git::{GitError, GitProvider, PullRequest, RepoRef};
 use uuid::Uuid;
 
 use super::Engine;
 use crate::error::{EngineError, db_error};
+
+/// The pull request a job works on, and how to reach it.
+#[derive(Clone, Copy)]
+pub(crate) struct PrContext<'a> {
+    pub conn: &'a Connection,
+    pub git: &'a dyn GitProvider,
+    pub repo_ref: &'a RepoRef,
+    pub repo: &'a Repository,
+    pub pr: &'a PullRequest,
+}
 
 impl Engine {
     /// The repo's review provider (else the default one) when it is enabled and has a model:

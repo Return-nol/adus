@@ -5,15 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 use adus_core::job::Trigger;
 use adus_core::types::normalize_path;
-use adus_db::connections::Connection;
 use adus_db::ignore::{IgnoreMatcher, default_ignore_paths, effective_ignore_paths};
 use adus_db::reviews;
 use adus_db::settings::Settings;
 use adus_git::diff::{added_line_count, intersect_hunks};
-use adus_git::{FileDiff, FileStatus, GitError, GitProvider, PullRequest, RepoRef};
+use adus_git::{FileDiff, FileStatus, GitError};
 use uuid::Uuid;
 
 use super::Engine;
+use super::access::PrContext;
 use crate::error::{EngineError, db_error};
 use crate::finding::CommentableRange;
 use crate::prompt::{ManifestFile, SkipReason, build_manifest};
@@ -25,13 +25,9 @@ struct Target {
 }
 
 pub(super) struct TargetInput<'a> {
-    pub(super) conn: &'a Connection,
-    pub(super) git: &'a dyn GitProvider,
-    pub(super) repo_ref: &'a RepoRef,
-    pub(super) repo_id: Uuid,
+    pub(super) ctx: PrContext<'a>,
     pub(super) pr_number: i64,
     pub(super) review_id: Uuid,
-    pub(super) pr: &'a PullRequest,
     pub(super) trigger: Trigger,
     pub(super) settings: &'a Settings,
 }
@@ -57,20 +53,23 @@ impl Engine {
         input: TargetInput<'_>,
     ) -> Result<TargetPrep, EngineError> {
         let TargetInput {
-            conn,
-            git,
-            repo_ref,
-            repo_id,
+            ctx,
             pr_number,
             review_id,
-            pr,
             trigger,
             settings,
         } = input;
+        let PrContext {
+            conn,
+            git,
+            repo_ref,
+            repo,
+            pr,
+        } = ctx;
 
         // Updated + review sebelumnya di commit lain → hanya baris dari commit baru.
         let last = match trigger {
-            Trigger::Updated => reviews::last_done(&self.db, repo_id, pr_number)
+            Trigger::Updated => reviews::last_done(&self.db, repo.id, pr_number)
                 .await
                 .map_err(db_error)?
                 .and_then(|review| review.head_sha),
