@@ -149,10 +149,7 @@ impl Engine {
         };
         let conn = self.connection(&repo).await?;
         let (git, repo_ref) = self.provider(&conn, &repo)?;
-        let thread_ref = ThreadRef {
-            thread_id: row.provider_thread_id.clone(),
-            root_comment_id: row.root_comment_id.clone(),
-        };
+        let thread_ref = thread_ref(&row);
         let thread = match git.get_thread(&repo_ref, pr_number, &thread_ref).await {
             Ok(thread) => thread,
             Err(GitError::NotFound) => return Ok(()),
@@ -192,13 +189,9 @@ impl Engine {
         let Some((provider_id, _, fast_model)) = self.models(&repo, &settings).await? else {
             return Ok(());
         };
-        let pr = match git.get_pr(&repo_ref, pr_number).await {
-            Ok(pr) => pr,
-            Err(GitError::NotFound) => {
-                return Err(EngineError::Fatal("pull request not found".into()));
-            }
-            Err(err) => return Err(self.fetch_error(&conn, err).await),
-        };
+        let pr = self
+            .fetch_pr(&conn, git.as_ref(), &repo_ref, pr_number)
+            .await?;
 
         // The model sees the root finding and the last `MAX_PROMPT_COMMENTS` comments only.
         let start = thread
@@ -234,13 +227,7 @@ impl Engine {
             review_id: None,
             repository_id: Some(repository_id),
         };
-        let llm = LlmContext {
-            chat: self.chat.as_ref(),
-            provider_id,
-            model: &fast_model,
-            usage: &usage,
-            token_budget: None,
-        };
+        let llm = LlmContext::without_budget(self.chat.as_ref(), provider_id, &fast_model, &usage);
         let reply = llm.single_turn(
             "thread_reply",
             REPLY_SYSTEM,
@@ -383,12 +370,7 @@ impl Engine {
         };
         let candidates: Vec<ReviewThread> = open
             .into_iter()
-            .filter(|row| {
-                row.validated_head_sha
-                    .as_deref()
-                    .unwrap_or(&row.posted_head_sha)
-                    != pr.head_sha
-            })
+            .filter(|row| base_sha(row) != pr.head_sha)
             .take(cap)
             .collect();
         if candidates.is_empty() {
@@ -399,10 +381,7 @@ impl Engine {
         // via `get_thread` + `human_outcome` and exclude human-resolved or missing threads.
         let mut remaining = Vec::new();
         for row in candidates {
-            let thread_ref = ThreadRef {
-                thread_id: row.provider_thread_id.clone(),
-                root_comment_id: row.root_comment_id.clone(),
-            };
+            let thread_ref = thread_ref(&row);
             match git.get_thread(repo_ref, pr.number, &thread_ref).await {
                 Ok(thread) => {
                     if let Some(outcome) = human_outcome(&thread) {
@@ -422,11 +401,12 @@ impl Engine {
                     }
                 }
                 Err(GitError::NotFound) => {
-                    if let Err(err) =
-                        review_threads::set_validated(&self.db, row.id, &pr.head_sha).await
-                    {
-                        tracing::warn!(repository_id = %repo.id, pr_number = pr.number, error = %err, "could not mark missing thread validated");
-                    }
+                    self.mark_validated(
+                        &row,
+                        &pr.head_sha,
+                        "could not mark missing thread validated",
+                    )
+                    .await;
                 }
                 Err(err) => {
                     tracing::warn!(repository_id = %repo.id, pr_number = pr.number, error = %err, "get_thread failed during push validation");
@@ -440,11 +420,7 @@ impl Engine {
         // Fetch one diff per distinct base SHA (posted or last-validated head).
         let mut diffs_by_base: HashMap<String, Option<Vec<FileDiff>>> = HashMap::new();
         for row in &remaining {
-            let base = row
-                .validated_head_sha
-                .as_deref()
-                .unwrap_or(&row.posted_head_sha)
-                .to_string();
+            let base = base_sha(row).to_string();
             if diffs_by_base.contains_key(&base) {
                 continue;
             }
@@ -467,10 +443,7 @@ impl Engine {
 
         let mut changed: Vec<(ReviewThread, FileDiff)> = Vec::new();
         for row in remaining {
-            let base = row
-                .validated_head_sha
-                .as_deref()
-                .unwrap_or(&row.posted_head_sha);
+            let base = base_sha(&row);
             let Some(Some(diff)) = diffs_by_base.get(base) else {
                 continue;
             };
@@ -484,11 +457,12 @@ impl Engine {
             match matched {
                 Some(file_diff) => changed.push((row, file_diff.clone())),
                 None => {
-                    if let Err(err) =
-                        review_threads::set_validated(&self.db, row.id, &pr.head_sha).await
-                    {
-                        tracing::warn!(repository_id = %repo.id, pr_number = pr.number, error = %err, "could not mark unchanged thread validated");
-                    }
+                    self.mark_validated(
+                        &row,
+                        &pr.head_sha,
+                        "could not mark unchanged thread validated",
+                    )
+                    .await;
                 }
             }
         }
@@ -505,13 +479,7 @@ impl Engine {
             repository_id: Some(repo.id),
         };
         let (provider_id, fast_model) = fast;
-        let llm = LlmContext {
-            chat: self.chat.as_ref(),
-            provider_id,
-            model: fast_model,
-            usage: &usage,
-            token_budget: None,
-        };
+        let llm = LlmContext::without_budget(self.chat.as_ref(), provider_id, fast_model, &usage);
 
         let mut confirmed_fixed = 0usize;
         let mut batch_start = 0;
@@ -543,11 +511,12 @@ impl Engine {
                     tracing::warn!(repository_id = %repo.id, pr_number = pr.number, error = %err, "push validation LLM call failed");
                     if !is_retryable(&err) {
                         for (row, _) in batch {
-                            if let Err(db_err) =
-                                review_threads::set_validated(&self.db, row.id, &pr.head_sha).await
-                            {
-                                tracing::warn!(repository_id = %repo.id, pr_number = pr.number, error = %db_err, "could not mark failed validation thread validated");
-                            }
+                            self.mark_validated(
+                                row,
+                                &pr.head_sha,
+                                "could not mark failed validation thread validated",
+                            )
+                            .await;
                         }
                     }
                     continue;
@@ -581,14 +550,18 @@ impl Engine {
                 tracing::warn!(repository_id = %repo.id, pr_number = pr.number, "push validation answer is not valid JSON");
             }
             for (row, _) in batch {
-                if let Err(err) =
-                    review_threads::set_validated(&self.db, row.id, &pr.head_sha).await
-                {
-                    tracing::warn!(repository_id = %repo.id, pr_number = pr.number, error = %err, "could not record thread validation");
-                }
+                self.mark_validated(row, &pr.head_sha, "could not record thread validation")
+                    .await;
             }
         }
         confirmed_fixed
+    }
+
+    /// Records that `row` was checked at `head_sha`, or logs `failure`.
+    async fn mark_validated(&self, row: &ReviewThread, head_sha: &str, failure: &'static str) {
+        if let Err(err) = review_threads::set_validated(&self.db, row.id, head_sha).await {
+            tracing::warn!(repository_id = %row.repository_id, pr_number = row.pr_number, error = %err, "{failure}");
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -602,10 +575,7 @@ impl Engine {
         item: &ValidationItem,
         max_thread_replies: i32,
     ) -> bool {
-        let thread_ref = ThreadRef {
-            thread_id: row.provider_thread_id.clone(),
-            root_comment_id: row.root_comment_id.clone(),
-        };
+        let thread_ref = thread_ref(row);
         if let Err(err) = git
             .set_thread_status(repo_ref, pr.number, &thread_ref, ThreadStatus::Fixed)
             .await
@@ -732,6 +702,21 @@ fn validation_prompt(batch: &[(ReviewThread, FileDiff)], pr_diff: &[FileDiff]) -
         "{}\n\nValidate each finding in <threads> and respond with JSON only.",
         wrap("threads", &json!(items).to_string())
     )
+}
+
+/// The provider's ids of `row`'s thread.
+fn thread_ref(row: &ReviewThread) -> ThreadRef {
+    ThreadRef {
+        thread_id: row.provider_thread_id.clone(),
+        root_comment_id: row.root_comment_id.clone(),
+    }
+}
+
+/// The head `row` was last checked at: the last validated one, else the one it was posted on.
+fn base_sha(row: &ReviewThread) -> &str {
+    row.validated_head_sha
+        .as_deref()
+        .unwrap_or(&row.posted_head_sha)
 }
 
 /// The outcome a human set on the provider thread: Azure `fixed`/`closed` → fixed, `wontFix`,

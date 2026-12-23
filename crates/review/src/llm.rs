@@ -21,6 +21,22 @@ pub(crate) struct LlmContext<'a> {
 }
 
 impl<'a> LlmContext<'a> {
+    /// A context outside a review's stages, so without a token budget.
+    pub(crate) fn without_budget(
+        chat: &'a dyn ChatService,
+        provider_id: Uuid,
+        model: &'a str,
+        usage: &'a UsageContext,
+    ) -> Self {
+        Self {
+            chat,
+            provider_id,
+            model,
+            usage,
+            token_budget: None,
+        }
+    }
+
     /// Returns a copy targeting `model` while keeping the same provider, usage, and budget.
     pub(crate) fn with_model<'b>(self, model: &'b str) -> LlmContext<'b>
     where

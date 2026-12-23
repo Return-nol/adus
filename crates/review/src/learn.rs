@@ -15,7 +15,7 @@ use adus_db::memories::{
 use adus_db::review_threads::{self, ReviewThread, ThreadOutcome};
 use adus_db::rules::KnowledgeScope;
 use adus_db::{repositories, settings};
-use adus_git::{GitError, PrThread, PrThreadComment};
+use adus_git::{PrThread, PrThreadComment};
 use adus_llm::ReasoningEffort;
 use adus_llm::router::UsageContext;
 use serde::Deserialize;
@@ -144,13 +144,9 @@ impl Engine {
         }
         let conn = self.connection(&repo).await?;
         let (git, repo_ref) = self.provider(&conn, &repo)?;
-        let pr = match git.get_pr(&repo_ref, pr_number).await {
-            Ok(pr) => pr,
-            Err(GitError::NotFound) => {
-                return Err(EngineError::Fatal("pull request not found".into()));
-            }
-            Err(err) => return Err(self.fetch_error(&conn, err).await),
-        };
+        let pr = self
+            .fetch_pr(&conn, git.as_ref(), &repo_ref, pr_number)
+            .await?;
         let head_sha = pr.head_sha.as_str();
         let exists = learning_runs::exists(&self.db, repository_id, pr_number, head_sha);
         if exists.await.map_err(db_error)? {
@@ -194,13 +190,8 @@ impl Engine {
             review_id: None,
             repository_id: Some(repository_id),
         };
-        let llm = LlmContext {
-            chat: self.chat.as_ref(),
-            provider_id,
-            model: &primary_model,
-            usage: &usage,
-            token_budget: None,
-        };
+        let llm =
+            LlmContext::without_budget(self.chat.as_ref(), provider_id, &primary_model, &usage);
         let prompt = build_user_prompt(&qualifying, &known);
         let text = match llm
             .single_turn(

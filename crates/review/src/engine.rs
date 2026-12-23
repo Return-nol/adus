@@ -269,13 +269,9 @@ impl Engine {
         let conn = self.connection(repo).await?;
         let (git, repo_ref) = self.provider(&conn, repo)?;
 
-        let pr = match git.get_pr(&repo_ref, pr_number).await {
-            Ok(pr) => pr,
-            Err(GitError::NotFound) => {
-                return Err(EngineError::Fatal("pull request not found".into()));
-            }
-            Err(err) => return Err(self.fetch_error(&conn, err).await),
-        };
+        let pr = self
+            .fetch_pr(&conn, git.as_ref(), &repo_ref, pr_number)
+            .await?;
         let ctx = PrContext {
             conn: &conn,
             git: git.as_ref(),

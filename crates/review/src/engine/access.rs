@@ -72,6 +72,21 @@ impl Engine {
         Ok((git, repo_ref))
     }
 
+    /// The pull request; one that no longer exists is Fatal.
+    pub(crate) async fn fetch_pr(
+        &self,
+        conn: &Connection,
+        git: &dyn GitProvider,
+        repo_ref: &RepoRef,
+        pr_number: i64,
+    ) -> Result<PullRequest, EngineError> {
+        match git.get_pr(repo_ref, pr_number).await {
+            Ok(pr) => Ok(pr),
+            Err(GitError::NotFound) => Err(EngineError::Fatal("pull request not found".into())),
+            Err(err) => Err(self.fetch_error(conn, err).await),
+        }
+    }
+
     /// Saat mengambil data, semua error selain token ditolak dianggap sementara.
     pub(crate) async fn fetch_error(&self, conn: &Connection, err: GitError) -> EngineError {
         match err {

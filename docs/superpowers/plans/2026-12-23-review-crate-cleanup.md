@@ -109,12 +109,12 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
   - `merge_rule_findings`;
   - `StageStats`: holds the counts and writes the `review stages finished` line.
 - [x] 2.6 Remove `#[allow(clippy::too_many_arguments)]` from `review_stages`.
-- [ ] Verify: `cargo test -p adus-review --test engine -j 2`, `cargo test -p adus -j 2`, clippy, string list identical.
+- [x] Verify: `cargo test -p adus-review --test engine -j 2`, `cargo test -p adus -j 2`, clippy, string list identical.
 - [ ] Review: fresh read-only reviewer over the Phase 1 and 2 commits.
 
 ### Phase 3: Threads and learning
 
-- [ ] 3.1 Add shared helpers and use them at every copy:
+- [x] 3.1 Add shared helpers and use them at every copy:
   - `fetch_pr`: "pull request not found" is Fatal, other errors go to `fetch_error` (`engine`, `threads`, `learn`);
   - `thread_ref(&row)` (three copies in `threads`; `help_reply` builds its own on purpose);
   - `base_sha(&row)`: `validated_head_sha`, else `posted_head_sha` (three copies);
