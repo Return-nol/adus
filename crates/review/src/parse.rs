@@ -22,53 +22,49 @@ pub(crate) fn parse_suggestions(raw: &str) -> Result<Vec<Suggestion>, ParseError
     Ok(items.iter().filter_map(to_suggestion).collect())
 }
 
+/// Every value of type `T` in `raw` that starts at one of the `open` characters, in order. A start
+/// that does not parse is skipped, and text after a value is ignored; values nested in an earlier
+/// one are found again.
+// ponytail: O(n²) on text with many `open` characters that are not JSON; model replies are small.
+pub(crate) fn json_values<'a, T: DeserializeOwned + 'a>(
+    raw: &'a str,
+    open: &'a [char],
+) -> impl Iterator<Item = T> + 'a {
+    raw.match_indices(open).filter_map(|(start, _)| {
+        serde_json::Deserializer::from_str(&raw[start..])
+            .into_iter()
+            .next()?
+            .ok()
+    })
+}
+
 /// Coba parse dari setiap `[`: ambil array objek pertama yang TIDAK kosong. Array kosong hanya
 /// dipakai jika tidak ada yang berisi, supaya `String[] args` atau `- [ ]` di prosa pembuka tidak
 /// menelan array temuan yang asli. Teks setelah array diabaikan. Syarat "semua elemen objek"
 /// mencegah `[1]` di prosa ikut terambil.
-// ponytail: O(n²) di teks dengan banyak `[` yang bukan JSON; jawaban LLM kecil, jadi aman.
 fn first_json_array(raw: &str) -> Option<Vec<Map<String, Value>>> {
     let mut saw_empty = false;
-    for (start, _) in raw.match_indices('[') {
-        let parsed = serde_json::Deserializer::from_str(&raw[start..])
-            .into_iter::<Vec<Map<String, Value>>>()
-            .next();
-        match parsed {
-            Some(Ok(items)) if !items.is_empty() => return Some(items),
-            Some(Ok(_)) => saw_empty = true,
-            _ => {}
+    for items in json_values::<Vec<Map<String, Value>>>(raw, &['[']) {
+        if !items.is_empty() {
+            return Some(items);
         }
+        saw_empty = true;
     }
     saw_empty.then(Vec::new)
 }
 
 /// The first JSON object in `raw` (fenced or surrounded by prose) that `read` accepts.
 /// Text after the object is ignored.
-// ponytail: O(n²) on text with many `{` that are not JSON; model replies are small.
-pub(crate) fn first_json_value<T>(
-    raw: &str,
-    mut read: impl FnMut(Value) -> Option<T>,
-) -> Option<T> {
-    raw.match_indices('{').find_map(|(start, _)| {
-        let value = serde_json::Deserializer::from_str(&raw[start..])
-            .into_iter::<Value>()
-            .next()?
-            .ok()?;
-        read(value)
-    })
+pub(crate) fn first_json_value<T>(raw: &str, read: impl FnMut(Value) -> Option<T>) -> Option<T> {
+    json_values(raw, &['{']).find_map(read)
 }
 
 /// The first JSON object in `raw` (fenced or surrounded by prose) that deserializes into `T`.
 /// Objects that do not fit `T` (for example a quoted finding) are skipped; text after the
-/// object is ignored.
-// ponytail: O(n²) on text with many `{` that are not JSON; model replies are small.
+/// object is ignored. Not built on [`first_json_value`]: going through [`Value`] would accept
+/// duplicate keys, which reading `T` directly rejects.
 pub(crate) fn first_json_object<T: DeserializeOwned>(raw: &str) -> Option<T> {
-    raw.match_indices('{').find_map(|(start, _)| {
-        serde_json::Deserializer::from_str(&raw[start..])
-            .into_iter::<T>()
-            .next()?
-            .ok()
-    })
+    json_values(raw, &['{']).next()
 }
 
 /// Parses a JSON boolean or a `"true"` / `"false"` string (case- and whitespace-insensitive).

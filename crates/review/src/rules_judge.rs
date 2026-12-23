@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use tracing::Instrument;
 
 use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion};
-use crate::parse::{array_arg, parse_u32_field, severity_name};
+use crate::parse::{array_arg, json_values, parse_u32_field, severity_name};
 use crate::prompt::diff_block;
 use crate::redact::redact_secrets;
 use crate::rules_evidence::{
@@ -122,16 +122,9 @@ fn parse_shard_response(
 
 /// The first list of violation objects in `raw`. An empty list counts only when no list has
 /// entries, so a `[]` in the lead-in prose cannot hide the real one.
-// O(n²) on text with many `{` or `[` that are not JSON; fine, since model replies are small.
 fn shard_items(raw: &str) -> Option<Vec<Value>> {
     let mut saw_empty = false;
-    for (start, _) in raw.match_indices(['{', '[']) {
-        let Some(Ok(value)) = serde_json::Deserializer::from_str(&raw[start..])
-            .into_iter::<Value>()
-            .next()
-        else {
-            continue;
-        };
+    for value in json_values::<Value>(raw, &['{', '[']) {
         let items = match value {
             Value::Object(_) => {
                 match array_arg(&value, "violations").or_else(|| array_arg(&value, "findings")) {
