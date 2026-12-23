@@ -7,13 +7,11 @@ use adus_core::job::Trigger;
 use adus_core::types::normalize_path;
 use adus_db::ignore::{IgnoreMatcher, default_ignore_paths, effective_ignore_paths};
 use adus_db::reviews;
-use adus_db::settings::Settings;
 use adus_git::diff::{added_line_count, intersect_hunks};
 use adus_git::{FileDiff, FileStatus, GitError};
-use uuid::Uuid;
 
-use super::Engine;
 use super::access::PrContext;
+use super::{Engine, ReviewRun};
 use crate::error::{EngineError, db_error};
 use crate::finding::CommentableRange;
 use crate::prompt::{ManifestFile, SkipReason, build_manifest};
@@ -22,14 +20,6 @@ use crate::prompt::{ManifestFile, SkipReason, build_manifest};
 struct Target {
     file: FileDiff,
     allowed: CommentableRange,
-}
-
-pub(super) struct TargetInput<'a> {
-    pub(super) ctx: PrContext<'a>,
-    pub(super) pr_number: i64,
-    pub(super) review_id: Uuid,
-    pub(super) trigger: Trigger,
-    pub(super) settings: &'a Settings,
 }
 
 pub(super) struct PreparedTargets {
@@ -50,15 +40,15 @@ impl Engine {
     /// and build the PR manifest.
     pub(super) async fn prepare_targets(
         &self,
-        input: TargetInput<'_>,
+        run: ReviewRun<'_>,
     ) -> Result<TargetPrep, EngineError> {
-        let TargetInput {
+        let ReviewRun {
             ctx,
             pr_number,
             review_id,
             trigger,
             settings,
-        } = input;
+        } = run;
         let PrContext {
             conn,
             git,

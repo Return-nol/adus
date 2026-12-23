@@ -22,6 +22,7 @@ use adus_core::types::ReviewMode;
 use adus_db::ignore::title_matches;
 use adus_db::repositories::{self, Repository};
 use adus_db::reviews::{self, NewReview, ReviewStatus};
+use adus_db::settings::Settings;
 use adus_db::{memories, rules, settings};
 use adus_git::{GitError, GitProviderFactory, PostedComment};
 use adus_llm::router::{ChatService, UsageContext};
@@ -33,7 +34,7 @@ use uuid::Uuid;
 use self::access::PrContext;
 use self::output::{ReviewOutput, redact_owned};
 use self::stages::{Deadlines, Stages};
-use self::targets::{TargetInput, TargetPrep};
+use self::targets::TargetPrep;
 use crate::budget::TokenBudget;
 pub use crate::error::EngineError;
 use crate::error::{db_error, timed_out};
@@ -92,6 +93,16 @@ enum Outcome {
     },
     /// Alasan snake_case, disimpan di `reviews.skip_reason`.
     Skipped(&'static str),
+}
+
+/// One run of the engine on a PR.
+#[derive(Clone, Copy)]
+struct ReviewRun<'a> {
+    ctx: PrContext<'a>,
+    pr_number: i64,
+    review_id: Uuid,
+    trigger: Trigger,
+    settings: &'a Settings,
 }
 
 impl Engine {
@@ -236,6 +247,7 @@ impl Engine {
         Some(review_id)
     }
 
+    /// The skip rules, push validation and the model check, in this order; then the review itself.
     async fn run(
         &self,
         repo: &Repository,
@@ -275,6 +287,13 @@ impl Engine {
             .await
             .map_err(db_error)?;
         let settings = settings::get(&self.db).await.map_err(db_error)?;
+        let run = ReviewRun {
+            ctx,
+            pr_number,
+            review_id,
+            trigger,
+            settings: &settings,
+        };
         let is_draft_skip = pr.is_draft && trigger != Trigger::Command;
         let is_title_skip = trigger != Trigger::Command
             && title_matches(&pr.title, &settings.ignored_title_keywords);
@@ -295,30 +314,12 @@ impl Engine {
             None
         };
         let validation_started = Instant::now();
-        let confirmed_fixed = if matches!(trigger, Trigger::Updated | Trigger::Command)
-            && let Some((provider_id, _, fast_model)) = &models
-        {
-            match tokio::time::timeout(
-                self.validate_timeout,
-                self.validate_open_threads(
-                    git.as_ref(),
-                    &repo_ref,
-                    repo,
-                    &pr,
-                    (*provider_id, fast_model.as_str()),
-                    &settings,
-                ),
-            )
-            .await
-            {
-                Ok(count) => count,
-                Err(_) => {
-                    tracing::warn!(%review_id, "push validation timed out");
-                    0
-                }
+        // Loaded so far only for a push or a command: a new PR has no threads to validate.
+        let confirmed_fixed = match &models {
+            Some((provider_id, _, fast_model)) => {
+                self.validate_push(run, (*provider_id, fast_model)).await
             }
-        } else {
-            0
+            None => 0,
         };
         let validation_elapsed = validation_started.elapsed();
         let start = start + validation_elapsed;
@@ -334,31 +335,10 @@ impl Engine {
             Trigger::Updated | Trigger::Command => models,
             Trigger::Opened => self.models(repo, &settings).await?,
         };
-        let Some((provider_id, primary_model, fast_model)) = models else {
-            // Azure mengirim `updated` juga untuk vote/reviewer: komentar hanya saat PR dibuka
-            // atau diminta lewat `@adudu review`, supaya tidak spam.
-            // Bukan kegagalan: tanpa baris failed atau dead letter untuk setiap push.
-            if trigger == Trigger::Updated {
-                return Ok(Outcome::Skipped("no_model"));
-            }
-            let body = adus_body(
-                REPLY_LABEL,
-                "Adudu can't review yet: no AI model is configured. \
-                 An admin can pick a provider under Settings and its model under AI Providers.",
-            );
-            // Gagal posting tidak mengubah hasilnya: review tetap tidak bisa jalan.
-            match git.post_comment(&repo_ref, pr_number, &body).await {
-                Ok(()) => {}
-                Err(GitError::Unauthorized) => {
-                    self.unauthorized(&conn).await;
-                }
-                Err(err) => {
-                    tracing::warn!(%review_id, error = %err, "could not post no-model comment")
-                }
-            }
-            return Err(EngineError::Fatal("no review model configured".into()));
+        let Some(models) = models else {
+            return self.report_no_model(run).await;
         };
-        let mut mode = mode_override
+        let mode = mode_override
             .or(repo.review_mode)
             .unwrap_or(settings.review_mode);
 
@@ -370,129 +350,215 @@ impl Engine {
                 ReviewMode::Generalist => self.review_timeout,
                 ReviewMode::Specialists => self.specialists_review_timeout.max(self.review_timeout),
             };
-        let rest = async {
-            let targets = match self
-                .prepare_targets(TargetInput {
-                    ctx,
-                    pr_number,
-                    review_id,
-                    trigger,
-                    settings: &settings,
-                })
-                .await?
-            {
-                TargetPrep::Ready(targets) => targets,
-                TargetPrep::Skipped(reason) => return Ok(Outcome::Skipped(reason)),
-            };
-
-            let (small, rules, memories) = if targets.files.is_empty() {
-                (false, Vec::new(), Vec::new())
-            } else {
-                let rules = rules::applicable(&self.db, repo.id)
-                    .await
-                    .map_err(db_error)?;
-                let memories = memories::applicable(&self.db, repo.id)
-                    .await
-                    .map_err(db_error)?;
-                // A small, low-risk PR is reviewed from the diff alone, in one Generalist pass: no
-                // clone and no tools (the same diff-only path as a failed clone, but not a failure).
-                // A `Command` (`@adudu review`) always gets the full review.
-                let small_pr_max_lines = match trigger {
-                    Trigger::Command => 0,
-                    _ => u32::try_from(settings.small_pr_max_lines).unwrap_or(0),
-                };
-                let small = is_small_pr(&targets.files, &rules, small_pr_max_lines);
-                if small {
-                    mode = ReviewMode::Generalist;
-                }
-                (small, rules, memories)
-            };
-            // Read once, for Semantic Dedup. Without it the review still runs, as before.
-            let threads = if targets.files.is_empty() {
-                Vec::new()
-            } else {
-                git.list_pr_threads(&repo_ref, pr_number)
-                    .await
-                    .unwrap_or_else(|err| {
-                        tracing::warn!(%review_id, error = %err, "could not list PR threads; deduplicating without them");
-                        Vec::new()
-                    })
-            };
-
-            let budget = self.budget(mode);
-            let usage = UsageContext {
-                review_id: Some(review_id),
-                repository_id: Some(repo.id),
-            };
-            let stages = Stages {
-                ctx,
-                mode,
-                provider_id,
-                primary_model: &primary_model,
-                fast_model: &fast_model,
-                rules: &rules,
-                memories: &memories,
-                threads: &threads,
-                usage: &usage,
-                deadlines: Deadlines::new(start, budget),
-                small,
-                token_budget: Arc::new(TokenBudget::new(
-                    u64::try_from(settings.max_review_input_tokens).unwrap_or(0),
-                )),
-                requirements_context: settings.requirements_context,
-            };
-            let mut notes = ReviewNotes {
-                skipped: targets.skipped,
-                warnings: Vec::new(),
-            };
-            let finish = async {
-                // Only skipped files left: no clone and no LLM, just the summary.
-                let output = if targets.files.is_empty() {
-                    ReviewOutput::default()
-                } else {
-                    self.review_targets(
-                        &stages,
-                        targets.files,
-                        targets.allowed,
-                        &targets.manifest,
-                        &mut notes,
-                    )
-                    .await?
-                };
-                let summary = format_summary(
-                    &output.counts,
-                    &notes.skipped,
-                    targets.ignored,
-                    &notes.warnings,
-                    confirmed_fixed,
-                );
-                let (summary, summary_redacted) = redact_owned(summary);
-                tracing::debug!(
-                    redacted_tool_outputs = output.redacted_tool_outputs,
-                    redacted_comments = output.redacted_comments + usize::from(summary_redacted),
-                    "secret redaction"
-                );
-                posting.store(true, Ordering::Relaxed);
-                match git
-                    .post_review(&repo_ref, &pr, &output.comments, &summary)
-                    .await
-                {
-                    Ok(posted) => Ok(Outcome::Done {
-                        head_sha: pr.head_sha.clone(),
-                        output,
-                        posted,
-                    }),
-                    Err(err) => Err(self.post_error(&conn, err).await),
-                }
-            };
-            match tokio::time::timeout_at(start + budget, finish).await {
-                Ok(outcome) => outcome,
-                Err(_elapsed) => Err(timed_out()),
-            }
-        };
+        let rest = self.review_open_pr(run, models, mode, start, confirmed_fixed, posting);
         match tokio::time::timeout_at(cut, rest).await {
             Ok(outcome) => outcome,
             Err(_elapsed) => Err(timed_out()),
+        }
+    }
+
+    /// [`Engine::validate_open_threads`] within `validate_timeout`; never fails the review.
+    async fn validate_push(&self, run: ReviewRun<'_>, fast: (Uuid, &str)) -> usize {
+        let PrContext {
+            git,
+            repo_ref,
+            repo,
+            pr,
+            ..
+        } = run.ctx;
+        let validate = self.validate_open_threads(git, repo_ref, repo, pr, fast, run.settings);
+        match tokio::time::timeout(self.validate_timeout, validate).await {
+            Ok(count) => count,
+            Err(_) => {
+                tracing::warn!(review_id = %run.review_id, "push validation timed out");
+                0
+            }
+        }
+    }
+
+    /// No provider is enabled with a model: says so on the PR (not on every push) and fails.
+    async fn report_no_model(&self, run: ReviewRun<'_>) -> Result<Outcome, EngineError> {
+        let ctx = run.ctx;
+        // Azure mengirim `updated` juga untuk vote/reviewer: komentar hanya saat PR dibuka
+        // atau diminta lewat `@adudu review`, supaya tidak spam.
+        // Bukan kegagalan: tanpa baris failed atau dead letter untuk setiap push.
+        if run.trigger == Trigger::Updated {
+            return Ok(Outcome::Skipped("no_model"));
+        }
+        let body = adus_body(
+            REPLY_LABEL,
+            "Adudu can't review yet: no AI model is configured. \
+             An admin can pick a provider under Settings and its model under AI Providers.",
+        );
+        // Gagal posting tidak mengubah hasilnya: review tetap tidak bisa jalan.
+        match ctx
+            .git
+            .post_comment(ctx.repo_ref, run.pr_number, &body)
+            .await
+        {
+            Ok(()) => {}
+            Err(GitError::Unauthorized) => {
+                self.unauthorized(ctx.conn).await;
+            }
+            Err(err) => {
+                tracing::warn!(review_id = %run.review_id, error = %err, "could not post no-model comment")
+            }
+        }
+        Err(EngineError::Fatal("no review model configured".into()))
+    }
+
+    /// Reviews a PR that passed every skip rule: picks the files, runs the stages in `mode` (or as
+    /// a small PR) within that mode's budget from `start`, and posts the result.
+    async fn review_open_pr(
+        &self,
+        run: ReviewRun<'_>,
+        (provider_id, primary_model, fast_model): (Uuid, String, String),
+        mut mode: ReviewMode,
+        start: Instant,
+        confirmed_fixed: usize,
+        posting: &AtomicBool,
+    ) -> Result<Outcome, EngineError> {
+        let ReviewRun {
+            ctx,
+            pr_number,
+            review_id,
+            trigger,
+            settings,
+        } = run;
+        let targets = match self.prepare_targets(run).await? {
+            TargetPrep::Ready(targets) => targets,
+            TargetPrep::Skipped(reason) => return Ok(Outcome::Skipped(reason)),
+        };
+
+        let (small, rules, memories) = if targets.files.is_empty() {
+            (false, Vec::new(), Vec::new())
+        } else {
+            let rules = rules::applicable(&self.db, ctx.repo.id)
+                .await
+                .map_err(db_error)?;
+            let memories = memories::applicable(&self.db, ctx.repo.id)
+                .await
+                .map_err(db_error)?;
+            // A small, low-risk PR is reviewed from the diff alone, in one Generalist pass: no
+            // clone and no tools (the same diff-only path as a failed clone, but not a failure).
+            // A `Command` (`@adudu review`) always gets the full review.
+            let small_pr_max_lines = match trigger {
+                Trigger::Command => 0,
+                _ => u32::try_from(settings.small_pr_max_lines).unwrap_or(0),
+            };
+            let small = is_small_pr(&targets.files, &rules, small_pr_max_lines);
+            if small {
+                mode = ReviewMode::Generalist;
+            }
+            (small, rules, memories)
+        };
+        // Read once, for Semantic Dedup. Without it the review still runs, as before.
+        let threads = if targets.files.is_empty() {
+            Vec::new()
+        } else {
+            ctx.git
+                .list_pr_threads(ctx.repo_ref, pr_number)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(%review_id, error = %err, "could not list PR threads; deduplicating without them");
+                    Vec::new()
+                })
+        };
+
+        let budget = self.budget(mode);
+        let usage = UsageContext {
+            review_id: Some(review_id),
+            repository_id: Some(ctx.repo.id),
+        };
+        let stages = Stages {
+            ctx,
+            mode,
+            provider_id,
+            primary_model: &primary_model,
+            fast_model: &fast_model,
+            rules: &rules,
+            memories: &memories,
+            threads: &threads,
+            usage: &usage,
+            deadlines: Deadlines::new(start, budget),
+            small,
+            token_budget: Arc::new(TokenBudget::new(
+                u64::try_from(settings.max_review_input_tokens).unwrap_or(0),
+            )),
+            requirements_context: settings.requirements_context,
+        };
+        let mut notes = ReviewNotes {
+            skipped: targets.skipped,
+            warnings: Vec::new(),
+        };
+        let finish = async {
+            // Only skipped files left: no clone and no LLM, just the summary.
+            let output = if targets.files.is_empty() {
+                ReviewOutput::default()
+            } else {
+                self.review_targets(
+                    &stages,
+                    targets.files,
+                    targets.allowed,
+                    &targets.manifest,
+                    &mut notes,
+                )
+                .await?
+            };
+            self.post(
+                run,
+                output,
+                targets.ignored,
+                &notes,
+                confirmed_fixed,
+                posting,
+            )
+            .await
+        };
+        match tokio::time::timeout_at(start + budget, finish).await {
+            Ok(outcome) => outcome,
+            Err(_elapsed) => Err(timed_out()),
+        }
+    }
+
+    /// Posts the review: the inline comments and the summary, with secrets masked. `posting` is
+    /// set right before the request, with no `.await` in between, so a stop request is either
+    /// honoured before anything is posted or ignored.
+    async fn post(
+        &self,
+        run: ReviewRun<'_>,
+        output: ReviewOutput,
+        ignored: usize,
+        notes: &ReviewNotes,
+        confirmed_fixed: usize,
+        posting: &AtomicBool,
+    ) -> Result<Outcome, EngineError> {
+        let ctx = run.ctx;
+        let summary = format_summary(
+            &output.counts,
+            &notes.skipped,
+            ignored,
+            &notes.warnings,
+            confirmed_fixed,
+        );
+        let (summary, summary_redacted) = redact_owned(summary);
+        tracing::debug!(
+            redacted_tool_outputs = output.redacted_tool_outputs,
+            redacted_comments = output.redacted_comments + usize::from(summary_redacted),
+            "secret redaction"
+        );
+        posting.store(true, Ordering::Relaxed);
+        match ctx
+            .git
+            .post_review(ctx.repo_ref, ctx.pr, &output.comments, &summary)
+            .await
+        {
+            Ok(posted) => Ok(Outcome::Done {
+                head_sha: ctx.pr.head_sha.clone(),
+                output,
+                posted,
+            }),
+            Err(err) => Err(self.post_error(ctx.conn, err).await),
         }
     }
 
