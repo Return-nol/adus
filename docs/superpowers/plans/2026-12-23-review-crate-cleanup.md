@@ -134,11 +134,11 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 4.3 Extract the second pass from `run_task` into `synthesis_rescue`. Use one helper for "full tools and Generalist or Bug", now written in both `run_task` and `run_one`.
 - [x] 4.4 `tools.rs`: move tool definitions to `tools/defs.rs`, call parsing to `tools/call.rs`, and grep, list, find and walking to `tools/search.rs`. `Toolbox`, the cache and file reading stay.
 - [x] 4.5 `comment.rs`: posted-comment formatting from `prompt.rs` (the comment envelope, `apply_precedent`, `format_inline`, `format_summary`). Put `severity_name` beside its inverse `parse_severity`.
-- [ ] Verify: `cargo test -p adus-review -j 2`, clippy, string list identical.
+- [x] Verify: `cargo test -p adus-review -j 2`, clippy, string list identical.
 
 ### Phase 5: Small duplicates
 
-- [ ] 5.1 Verifier: merge `VerifyInput` and `Evidence` (ten shared fields); pass `candidates` separately.
+- [x] 5.1 Verifier: merge `VerifyInput` and `Evidence` (ten shared fields); pass `candidates` separately.
 - [ ] 5.2 One iterator for the JSON scan loops (`parse.rs` ×3, `rules_judge.rs`). Do not build `first_json_object` on `first_json_value`: going through `Value` accepts duplicate keys that a direct struct parse rejects.
 - [ ] 5.3 One finding-snippet reader for `verifier` and `enrich`. Redaction stays in the caller: `enrich` redacts, the Verifier deliberately sees raw text.
 - [ ] 5.4 `tools.rs`: one "tool failed unexpectedly" output (three copies), and reuse `ToolCache::redact`.

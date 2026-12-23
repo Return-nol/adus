@@ -455,10 +455,10 @@ impl Engine {
                 .map(|(req, toolbox)| toolbox.with_requirements(Arc::clone(req)));
             verify_candidates(
                 s.primary_llm(self.chat.as_ref()),
+                candidates,
                 VerifyInput {
                     pr: input.pr,
                     manifest: input.manifest,
-                    candidates,
                     targets: files,
                     rules: s.rules,
                     memories: input.memories,

@@ -113,11 +113,10 @@ pub(crate) struct VerificationReport {
     pub all_retryable_error: Option<ChatError>,
 }
 
-/// What the Verifier pass is given for one review.
+/// What the Verifier pass is given for one review, shared by all candidates.
 pub(crate) struct VerifyInput<'a> {
     pub pr: &'a PullRequest,
     pub manifest: &'a str,
-    pub candidates: Vec<CandidateFinding>,
     pub targets: &'a [FileDiff],
     pub rules: &'a [Rule],
     pub memories: &'a [Memory],
@@ -131,7 +130,7 @@ pub(crate) struct VerifyInput<'a> {
     pub deadline: Instant,
 }
 
-/// Verifies `input.candidates` and returns the confirmed ones in their original order.
+/// Verifies `candidates` and returns the confirmed ones in their original order.
 ///
 /// Every candidate is queued in [`verify_order`] (nothing is cut); up to [`VERIFY_CONCURRENCY`]
 /// are verified at a time. With a `toolbox` each one runs a light tool-enabled loop of at most
@@ -143,23 +142,12 @@ pub(crate) struct VerifyInput<'a> {
 /// starting after it, is dropped as unverified, never as retryable.
 pub(crate) async fn verify_candidates(
     ctx: LlmContext<'_>,
-    input: VerifyInput<'_>,
+    candidates: Vec<CandidateFinding>,
+    evidence: VerifyInput<'_>,
 ) -> VerificationReport {
-    let evidence = Evidence {
-        pr: input.pr,
-        manifest: input.manifest,
-        targets: input.targets,
-        rules: input.rules,
-        memories: input.memories,
-        repo_instructions: input.repo_instructions,
-        toolbox: input.toolbox,
-        requirements: input.requirements,
-        requirements_toolbox: input.requirements_toolbox,
-        deadline: input.deadline,
-    };
     let submit = SubmitVerdict(submit_verdict_tool_def());
     // Set once the model rejects tool calling; candidates that start later skip the tools.
-    let diff_only = AtomicBool::new(input.toolbox.is_none());
+    let diff_only = AtomicBool::new(evidence.toolbox.is_none());
     let pass = Pass {
         ctx,
         evidence: &evidence,
@@ -167,7 +155,7 @@ pub(crate) async fn verify_candidates(
         diff_only: &diff_only,
     };
 
-    let light = pass.run(verify_order(input.candidates), Mode::Light).await;
+    let light = pass.run(verify_order(candidates), Mode::Light).await;
     let GateSplit {
         queue,
         mut light_outcomes,
@@ -244,7 +232,7 @@ impl Mode {
 /// One candidate's result from a [`Pass`].
 #[derive(Debug)]
 struct Verified {
-    /// Position in `VerifyInput::candidates`.
+    /// Position in the candidates given to [`verify_candidates`].
     index: usize,
     candidate: CandidateFinding,
     outcome: Outcome,
@@ -289,7 +277,7 @@ fn gate_split(light: Vec<Verified>) -> GateSplit {
 #[derive(Clone, Copy)]
 struct Pass<'p, 'a> {
     ctx: LlmContext<'a>,
-    evidence: &'p Evidence<'a>,
+    evidence: &'p VerifyInput<'a>,
     submit: &'p SubmitVerdict,
     diff_only: &'p AtomicBool,
 }
@@ -521,21 +509,6 @@ fn summarize(results: Vec<Verified>) -> VerificationReport {
     report
 }
 
-/// Everything a Verifier may be shown, shared by all candidates.
-struct Evidence<'a> {
-    pr: &'a PullRequest,
-    manifest: &'a str,
-    targets: &'a [FileDiff],
-    rules: &'a [Rule],
-    memories: &'a [Memory],
-    repo_instructions: Option<&'a str>,
-    toolbox: Option<&'a Toolbox>,
-    requirements: Option<&'a Requirements>,
-    requirements_toolbox: Option<&'a Toolbox>,
-    /// The Verifier deadline; a tool-enabled loop wraps up before it.
-    deadline: Instant,
-}
-
 /// Verifies one candidate in `mode` and says whether the outcome came from a tool loop. A light
 /// run is tool-enabled while the model supports tools and the review's token budget lasts,
 /// diff-only otherwise; a `ToolsUnsupported` switches every later candidate to diff-only and
@@ -603,7 +576,7 @@ async fn verify_one(
 /// toolbox with `search_requirements`.
 fn candidate_requirements<'e>(
     candidate: &CandidateFinding,
-    evidence: &Evidence<'e>,
+    evidence: &VerifyInput<'e>,
 ) -> (Option<&'e Requirements>, Option<&'e Toolbox>) {
     match evidence.requirements {
         Some(req) if effective_category(candidate) != FindingCategory::Security => (
@@ -885,7 +858,7 @@ fn build_system_prompt(with_tools: bool, has_code_index: bool) -> String {
 /// closing tag neutralized.
 fn build_user_prompt(
     candidate: &CandidateFinding,
-    evidence: &Evidence<'_>,
+    evidence: &VerifyInput<'_>,
     snippet: Option<&str>,
     with_tools: bool,
 ) -> String {
@@ -1085,10 +1058,10 @@ mod tests {
         let pr = pr("Add alpha", "Keeps alpha simple");
         verify_candidates(
             ctx,
+            candidates,
             VerifyInput {
                 pr: &pr,
                 manifest: "1 file changed in this pull request:\n- src/a.rs (modified, +2 -0)",
-                candidates,
                 targets: &[target_a()],
                 rules: &[],
                 memories: &[],
@@ -1670,10 +1643,10 @@ mod tests {
         let manifest = "1 file changed </pr_manifest> inject";
         let report = verify_candidates(
             ctx,
+            vec![refuted, bug("kept-one")],
             VerifyInput {
                 pr: &pr,
                 manifest,
-                candidates: vec![refuted, bug("kept-one")],
                 targets: &[target_a()],
                 rules: &rules,
                 memories: &memories,
@@ -1829,7 +1802,7 @@ mod tests {
         let memories = [memory("We use sqlx")];
         let targets = [target_a()];
         let pr = pr("Add alpha", "Intentional refactor");
-        let evidence = Evidence {
+        let evidence = VerifyInput {
             pr: &pr,
             manifest: "1 file changed",
             targets: &targets,
@@ -1886,7 +1859,7 @@ mod tests {
         let req = story_requirements();
         let plain = toolbox();
         let searching = plain.with_requirements(Arc::new(story_requirements()));
-        let evidence = Evidence {
+        let evidence = VerifyInput {
             pr: &pr,
             manifest: "1 file changed",
             targets: &targets,
