@@ -147,8 +147,8 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 
 ### Phase 6: Docs and final check
 
-- [ ] 6.1 Sync `docs/SPEC.md` and `docs/ARCHITECTURE.md` (module names and paths only; behaviour is unchanged). Update the layout list and the `agent::chat_single_turn` rule in `AGENTS.md`.
-- [ ] 6.2 `docs/superpowers/backlog.md`: close the items this resolves (split `tools.rs`; move Finder collection out of `engine.rs`) and add the push-validation bug below unless it is already fixed.
+- [x] 6.1 Sync `docs/SPEC.md` and `docs/ARCHITECTURE.md` (module names and paths only; behaviour is unchanged). Update the layout list and the `agent::chat_single_turn` rule in `AGENTS.md`.
+- [x] 6.2 `docs/superpowers/backlog.md`: close the items this resolves (split `tools.rs`; move Finder collection out of `engine.rs`) and add the push-validation bug below unless it is already fixed.
 - [ ] 6.3 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -j 2`.
 - [ ] 6.4 One live `serve --trace` review (see "Debugging Reviews" in `AGENTS.md`); check the stage log line and the posted comments. Needs the user's setup, so ask first.
 - [ ] 6.5 Final fresh review of the whole branch, then set the Status line above to done.
