@@ -137,7 +137,7 @@ impl Engine {
         // budget starts after push validation, so the backstop adds its cap.
         let backstop =
             self.review_timeout.max(self.specialists_review_timeout) + self.validate_timeout;
-        // Set by `run` right before it posts: from then on a stop request is ignored, because
+        // Set by `post` right before its request: from then on a stop request is ignored, because
         // the review is already on its way to the PR.
         let posting = AtomicBool::new(false);
         let run = self.run(
@@ -365,7 +365,8 @@ impl Engine {
         }
     }
 
-    /// No provider is enabled with a model: says so on the PR (not on every push) and fails.
+    /// No provider is enabled with a model: a push is skipped, otherwise says so on the PR and
+    /// fails.
     async fn report_no_model(&self, run: ReviewRun<'_>) -> Result<Outcome, EngineError> {
         let ctx = run.ctx;
         // Azure mengirim `updated` juga untuk vote/reviewer: komentar hanya saat PR dibuka
@@ -414,8 +415,8 @@ impl Engine {
             trigger,
             settings,
         } = run;
-        let mut targets = match self.prepare_targets(run).await? {
-            TargetPrep::Ready(targets) => targets,
+        let (targets, skipped) = match self.prepare_targets(run).await? {
+            TargetPrep::Ready(targets, skipped) => (targets, skipped),
             TargetPrep::Skipped(reason) => return Ok(Outcome::Skipped(reason)),
         };
 
@@ -477,7 +478,7 @@ impl Engine {
             requirements_context: settings.requirements_context,
         };
         let mut notes = ReviewNotes {
-            skipped: std::mem::take(&mut targets.skipped),
+            skipped,
             warnings: Vec::new(),
         };
         let finish = async {

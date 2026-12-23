@@ -184,8 +184,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::finding::FinderPass;
-    use crate::finding::Suggestion;
+    use crate::finding::{FinderPass, Suggestion};
     use crate::redact::REDACTED;
     use crate::specialists::SpecialistKind;
     use crate::test_support::{ScriptedChat, text_turn, user_text};

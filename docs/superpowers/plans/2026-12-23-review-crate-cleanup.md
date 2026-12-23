@@ -100,17 +100,17 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
   - `engine/output.rs`: `ReviewOutput`, `build_review_output`, `inline_body`, `redact_owned`, `record_threads`.
   - `engine/stages.rs`: `Stages`, `Deadlines`, `review_targets`, `review_stages`, `toolbox_for`, `run_post_verify_funnel`.
   - `engine.rs` keeps `Engine`, the constants, `review_pr`, the stop handling and `run`.
-- [x] 2.2 Add `PrContext { conn, git, repo_ref, repo, pr }`; use it in `TargetInput` and `Stages`.
+- [x] 2.2 Add `PrContext { conn, git, repo_ref, repo, pr }`; use it in `ReviewRun` (which replaced `TargetInput` in 2.4) and `Stages`.
 - [x] 2.3 Add `ReviewNotes { skipped, warnings }`; pass it instead of the two `&mut Vec`s (`review_targets`, `review_stages`, `collect_candidates`, the funnel).
 - [x] 2.4 Split `run` (257 lines) into `validate_push`, `report_no_model` and `review_open_pr` (today's `rest` block).
 - [x] 2.5 Split `review_stages` (255 lines) into:
   - `acquire_workspace`: the clone and its fallback reason;
   - `find_and_verify`: today's `finder_and_verifier` block;
-  - `merge_rule_findings`;
+  - `settle_rule_findings`;
   - `StageStats`: holds the counts and writes the `review stages finished` line.
 - [x] 2.6 Remove `#[allow(clippy::too_many_arguments)]` from `review_stages`.
 - [x] Verify: `cargo test -p adus-review --test engine -j 2`, `cargo test -p adus -j 2`, clippy, string list identical.
-- [ ] Review: fresh read-only reviewer over the Phase 1 and 2 commits.
+- [x] Review: fresh read-only reviewer over the Phase 1 and 2 commits. No Critical or Important findings; five Minor ones fixed. Accepted: moved log lines now print a longer module path (`adus_review::engine::stages`).
 
 ### Phase 3: Threads and learning
 

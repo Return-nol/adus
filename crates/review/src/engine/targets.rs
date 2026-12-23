@@ -25,13 +25,13 @@ struct Target {
 pub(super) struct PreparedTargets {
     pub(super) files: Vec<FileDiff>,
     pub(super) allowed: HashMap<String, CommentableRange>,
-    pub(super) skipped: Vec<(String, SkipReason)>,
     pub(super) ignored: usize,
     pub(super) manifest: String,
 }
 
 pub(super) enum TargetPrep {
-    Ready(PreparedTargets),
+    /// The files to review, and those left out with the reason.
+    Ready(PreparedTargets, Vec<(String, SkipReason)>),
     Skipped(&'static str),
 }
 
@@ -139,13 +139,13 @@ impl Engine {
             build_manifest(&manifest_files, &ignored_set, &skipped_map)
         };
 
-        Ok(TargetPrep::Ready(PreparedTargets {
+        let targets = PreparedTargets {
             files,
             allowed,
-            skipped,
             ignored,
             manifest,
-        }))
+        };
+        Ok(TargetPrep::Ready(targets, skipped))
     }
 }
 
