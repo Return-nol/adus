@@ -31,9 +31,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 use tracing::Instrument;
 
-pub(crate) use self::outcome::{
-    FinderStats, collect_candidates, count_by_origin, finder_steps_and_refusals,
-};
+pub(crate) use self::outcome::{FinderStats, collect_candidates, count_by_origin};
 use self::prose::{looks_like_findings, recover_prose_findings};
 use crate::agent::{AgentConfig, AgentError, AgentOutcome, AgentTools, SubmitSpec, run_react_loop};
 use crate::budget::TokenBudget;
@@ -305,9 +303,15 @@ struct FinderJob<'a> {
     rescue: bool,
 }
 
+/// Whether an agent of `kind` reads the whole change: `Generalist` and `Bug` with the repository
+/// tools. Only these are gated on coverage and get the synthesis rescue.
+fn covers_whole_change(kind: SpecialistKind, tools: AgentTools<'_>) -> bool {
+    matches!(tools, AgentTools::Full(_))
+        && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug)
+}
+
 /// One specialist on one batch: Pass 1, prose recovery when Pass 1 wrote its findings as
-/// prose, then (`Generalist` and `Bug` with the repository tools, when [`synthesis_gate`]
-/// allows) Pass 2 with its own prose recovery, merged into Pass 1's findings.
+/// prose, then (when it [`covers_whole_change`]) the [`synthesis_rescue`].
 async fn run_task(
     llm: FinderLlm<'_>,
     job: FinderJob<'_>,
@@ -319,80 +323,83 @@ async fn run_task(
     let kind = job.kind;
     let rescue_job = FinderJob {
         kind,
-        prompt: String::new(),
+        prompt: job.prompt.clone(),
         files: job.files,
         max_steps: job.max_steps.min(SYNTHESIS_MAX_STEPS),
         rescue: true,
     };
-    let prompt = job.prompt.clone();
     let submit = SubmitFindings::new(kind, batch, allowed.clone());
     let mut pass1 = match run_one(llm, job, tools, &submit, deadline).await {
         Ok(outcome) => outcome,
         Err(failure) => return FinderTask::failed(batch, kind, failure),
     };
     let submission = std::mem::take(&mut pass1.result);
-    let mut findings = pass_findings(llm, &submit, submission, FinderPass::Pass1, deadline).await;
     let mut outcome = pass1.map(|_| Vec::new());
+    outcome.result = pass_findings(llm, &submit, submission, FinderPass::Pass1, deadline).await;
 
-    let mut synthesis_skipped = None;
-    let mut synthesis_candidates = 0;
-    let rescues = matches!(tools, AgentTools::Full(_))
-        && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug);
-    if rescues {
-        let gate = synthesis_gate(
-            llm.primary.token_budget.map(Arc::as_ref),
-            deadline.saturating_duration_since(Instant::now()),
-            outcome.mean_step,
-        );
-        match gate {
-            Err(skipped) => {
-                tracing::debug!(
-                    specialist = kind.label(),
-                    batch,
-                    synthesis_skipped = skipped.label(),
-                    "synthesis rescue skipped"
-                );
-                synthesis_skipped = Some(skipped);
-            }
-            Ok(()) => {
-                let rescue_job = FinderJob {
-                    prompt: synthesis_prompt(&prompt, &outcome, &findings),
-                    ..rescue_job
-                };
-                let submit = SubmitFindings::new(kind, batch, allowed);
-                match run_one(llm, rescue_job, tools, &submit, deadline).await {
-                    Ok(mut pass2) => {
-                        let submission = std::mem::take(&mut pass2.result);
-                        let added = pass_findings(
-                            llm,
-                            &submit,
-                            submission,
-                            FinderPass::SynthesisRescue,
-                            deadline,
-                        )
-                        .await;
-                        synthesis_candidates = merge_findings(&mut findings, added);
-                        outcome.steps_used += pass2.steps_used;
-                        outcome.opened_files.extend(pass2.opened_files);
-                    }
-                    // Pass 1's findings stand on their own.
-                    Err(failure) => tracing::warn!(
-                        specialist = kind.label(),
-                        batch,
-                        failure = ?failure,
-                        "synthesis rescue failed; keeping the first pass findings"
-                    ),
-                }
-            }
-        }
-    }
-    outcome.result = findings;
+    let rescued = if covers_whole_change(kind, tools) {
+        let submit = SubmitFindings::new(kind, batch, allowed);
+        synthesis_rescue(llm, rescue_job, tools, &submit, &mut outcome, deadline).await
+    } else {
+        Ok(0)
+    };
     FinderTask {
         batch,
         kind,
         result: Ok(outcome),
-        synthesis_skipped,
-        synthesis_candidates,
+        synthesis_skipped: rescued.err(),
+        synthesis_candidates: rescued.unwrap_or(0),
+    }
+}
+
+/// Pass 2, when [`synthesis_gate`] allows it: looks again with what Pass 1 opened and found (`job`
+/// carries Pass 1's prompt), and merges its findings, its own prose recovery included, into
+/// `pass1`. Returns how many it added; a failed Pass 2 adds none.
+async fn synthesis_rescue(
+    llm: FinderLlm<'_>,
+    job: FinderJob<'_>,
+    tools: AgentTools<'_>,
+    submit: &SubmitFindings<'_>,
+    pass1: &mut AgentOutcome<Vec<FinderFinding>>,
+    deadline: Instant,
+) -> Result<usize, SynthesisSkipped> {
+    let (specialist, batch) = (submit.kind.label(), submit.batch);
+    synthesis_gate(
+        llm.primary.token_budget.map(Arc::as_ref),
+        deadline.saturating_duration_since(Instant::now()),
+        pass1.mean_step,
+    )
+    .inspect_err(|skipped| {
+        tracing::debug!(
+            specialist,
+            batch,
+            synthesis_skipped = skipped.label(),
+            "synthesis rescue skipped"
+        );
+    })?;
+    let job = FinderJob {
+        prompt: synthesis_prompt(&job.prompt, pass1),
+        ..job
+    };
+    match run_one(llm, job, tools, submit, deadline).await {
+        Ok(mut pass2) => {
+            let submission = std::mem::take(&mut pass2.result);
+            let origin = FinderPass::SynthesisRescue;
+            let added = pass_findings(llm, submit, submission, origin, deadline).await;
+            pass1.steps_used += pass2.steps_used;
+            pass1.opened_files.extend(pass2.opened_files);
+            Ok(merge_findings(&mut pass1.result, added))
+        }
+        // Pass 1's findings stand on their own.
+        Err(failure) => {
+            tracing::warn!(
+                specialist,
+                batch,
+                failure = ?failure,
+                "synthesis rescue failed; keeping the first pass findings"
+            );
+            Ok(0)
+        }
     }
 }
 
@@ -420,14 +427,11 @@ fn synthesis_gate(
 
 /// Pass 1's prompt unchanged (so the provider's prompt cache still matches it), then what
 /// Pass 1 opened, its latest tool calls and its findings, then the rescue task.
-fn synthesis_prompt(
-    prompt: &str,
-    pass1: &AgentOutcome<Vec<FinderFinding>>,
-    findings: &[FinderFinding],
-) -> String {
+fn synthesis_prompt(prompt: &str, pass1: &AgentOutcome<Vec<FinderFinding>>) -> String {
     let mut opened: Vec<&str> = pass1.opened_files.iter().map(String::as_str).collect();
     opened.sort_unstable();
-    let current = findings
+    let current = pass1
+        .result
         .iter()
         .map(|finding| {
             let s = &finding.suggestion;
@@ -540,9 +544,7 @@ async fn run_one(
         max_steps,
         rescue,
     } = job;
-    let gated = !rescue
-        && matches!(tools, AgentTools::Full(_))
-        && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug);
+    let gated = !rescue && covers_whole_change(kind, tools);
     let with_code_index = matches!(tools, AgentTools::Full(toolbox) if toolbox.has_code_index());
     let system =
         build_finder_system_prompt(kind, matches!(tools, AgentTools::Full(_)), with_code_index);

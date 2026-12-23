@@ -2,7 +2,6 @@
 //! Rules beside them, then the post-verify funnel (Dedup → Severity → Enrichment → precedent),
 //! each by its deadline.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,8 +29,7 @@ use crate::discussion::threads_for_dedup;
 use crate::enrich::enrich_suggestions;
 use crate::error::{EngineError, chat_error};
 use crate::finder::{
-    FinderFailure, FinderInput, FinderLlm, FinderStats, SynthesisSkipped, collect_candidates,
-    count_by_origin, finder_steps_and_refusals, run_finder,
+    FinderInput, FinderLlm, FinderStats, collect_candidates, count_by_origin, run_finder,
 };
 use crate::finding::{CandidateFinding, Suggestion};
 use crate::llm::LlmContext;
@@ -428,32 +426,13 @@ impl Engine {
         };
         let finder = run_finder(llm, input, toolbox, s.deadlines.finder).await;
         // Read now: the summary names Finder wrap-ups only, not the Verifier's.
-        let finder_wrap_ups = s.token_budget.wrap_ups();
-        // From the final tasks, so a re-run without tools does not count a batch twice.
-        let budget_skipped_batches = finder
-            .tasks
-            .iter()
-            .filter(|task| matches!(task.result, Err(FinderFailure::TokenBudget)))
-            .map(|task| task.batch)
-            .collect::<HashSet<_>>()
-            .len();
+        let stats = FinderStats::new(&finder, s.token_budget.wrap_ups());
         // Without tool support the Verifier works from the diff as well.
         let verifier_toolbox = if finder.tools_unsupported {
             notes.warnings.push(TOOLS_UNSUPPORTED.into());
             None
         } else {
             toolbox
-        };
-        let (finder_steps, gate_refusals) = finder_steps_and_refusals(&finder.tasks);
-        let stats = FinderStats {
-            tools_unsupported: finder.tools_unsupported,
-            wrap_ups: finder_wrap_ups,
-            budget_skipped_batches,
-            tasks: finder.tasks.len(),
-            steps: finder_steps,
-            gate_refusals,
-            synthesis_skipped: finder.synthesis_skipped.map(SynthesisSkipped::label),
-            synthesis_candidates: finder.synthesis_candidates,
         };
         let (candidates, filtered_dropped) = collect_candidates(
             finder.tasks,

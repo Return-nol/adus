@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use adus_core::types::{ReviewMode, normalize_path};
 use adus_llm::router::ChatError;
 
-use super::{FinderFailure, FinderTask, batch_allowed};
+use super::{FinderFailure, FinderRun, FinderTask, SynthesisSkipped, batch_allowed};
 use crate::agent::{AgentError, AgentOutcome};
 use crate::error::{EngineError, chat_error, timed_out};
 use crate::finding::{CandidateFinding, CommentableRange, FinderPass};
@@ -29,6 +29,30 @@ pub(crate) struct FinderStats {
     pub synthesis_candidates: usize,
 }
 
+impl FinderStats {
+    pub(crate) fn new(run: &FinderRun, wrap_ups: usize) -> Self {
+        let (steps, gate_refusals) = finder_steps_and_refusals(&run.tasks);
+        // From the final tasks, so a re-run without tools does not count a batch twice.
+        let budget_skipped_batches = run
+            .tasks
+            .iter()
+            .filter(|task| matches!(task.result, Err(FinderFailure::TokenBudget)))
+            .map(|task| task.batch)
+            .collect::<HashSet<_>>()
+            .len();
+        Self {
+            tools_unsupported: run.tools_unsupported,
+            wrap_ups,
+            budget_skipped_batches,
+            tasks: run.tasks.len(),
+            steps,
+            gate_refusals,
+            synthesis_skipped: run.synthesis_skipped.map(SynthesisSkipped::label),
+            synthesis_candidates: run.synthesis_candidates,
+        }
+    }
+}
+
 /// Findings per origin, as `pass1=N synthesis_rescue=N prose_recovery=N sharded_rules=N`.
 pub(crate) fn count_by_origin(candidates: &[CandidateFinding]) -> String {
     [
@@ -48,7 +72,7 @@ pub(crate) fn count_by_origin(candidates: &[CandidateFinding]) -> String {
 
 /// LLM calls and completion-gate refusals summed over the Finder tasks that finished (both
 /// passes).
-pub(crate) fn finder_steps_and_refusals(tasks: &[FinderTask]) -> (usize, usize) {
+fn finder_steps_and_refusals(tasks: &[FinderTask]) -> (usize, usize) {
     tasks
         .iter()
         .filter_map(|task| task.result.as_ref().ok())
