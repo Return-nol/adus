@@ -74,6 +74,14 @@ impl ToolOutput {
             is_error: true,
         }
     }
+
+    /// The tool itself broke (its task panicked); the cause is logged, not shown.
+    fn failed() -> Self {
+        Self {
+            content: "Error: the tool failed unexpectedly; try a narrower request".into(),
+            is_error: true,
+        }
+    }
 }
 
 /// Why a tool call failed. The text is shown to the model, so it says how to adjust and never
@@ -299,10 +307,7 @@ impl Toolbox {
             Ok(Err(err)) => ToolOutput::error(&err),
             Err(join) => {
                 tracing::error!(tool = name, error = %join, "read-only tool task failed");
-                ToolOutput {
-                    content: "Error: the tool failed unexpectedly; try a narrower request".into(),
-                    is_error: true,
-                }
+                ToolOutput::failed()
             }
         }
     }
@@ -321,10 +326,7 @@ impl Toolbox {
             Ok(text) => ToolOutput::ok(self.cache.redact(text)),
             Err(join) => {
                 tracing::error!(error = %join, "search_requirements task failed");
-                ToolOutput {
-                    content: "Error: the tool failed unexpectedly; try a narrower request".into(),
-                    is_error: true,
-                }
+                ToolOutput::failed()
             }
         }
     }
@@ -373,10 +375,7 @@ impl Toolbox {
             }
             Err(join) => {
                 tracing::error!(error = %join, "code index tool task failed");
-                ToolOutput {
-                    content: "Error: the tool failed unexpectedly; try a narrower request".into(),
-                    is_error: true,
-                }
+                ToolOutput::failed()
             }
         }
     }
@@ -493,11 +492,7 @@ fn read_head_file_capped_sync(
         }
         push_numbered_row(&mut numbered, n, line);
     }
-    if let Cow::Owned(redacted) = redact_secrets(&numbered) {
-        cache.redacted.fetch_add(1, Ordering::Relaxed);
-        return Some(redacted);
-    }
-    Some(numbered)
+    Some(cache.redact(numbered))
 }
 
 /// Appends `line` as a `{n}: {line}` row of `read_file` output, without a newline.
