@@ -34,7 +34,7 @@ use crate::finder::{
 };
 use crate::finding::{CandidateFinding, CommentableRange, Suggestion};
 use crate::llm::LlmContext;
-use crate::prompt::{MAX_BATCH_CHARS, SkipReason, apply_precedent, batch_targets};
+use crate::prompt::{MAX_BATCH_CHARS, ReviewNotes, apply_precedent, batch_targets};
 use crate::repo_instructions::load_repo_instructions;
 use crate::requirements::{self, LoadInput, Requirements};
 use crate::rules_evidence::RuleEvidenceContext;
@@ -138,8 +138,7 @@ impl Engine {
         files: Vec<FileDiff>,
         allowed: HashMap<String, CommentableRange>,
         manifest: &str,
-        skipped: &mut Vec<(String, SkipReason)>,
-        warnings: &mut Vec<String>,
+        notes: &mut ReviewNotes,
     ) -> Result<ReviewOutput, EngineError> {
         let (sender, receiver) = oneshot::channel();
         let changed_paths = files.iter().map(|file| file.path.clone()).collect();
@@ -168,7 +167,7 @@ impl Engine {
             // The review may already be done without the Verifier; then nobody listens.
             let _ = sender.send(loaded.map(Arc::new));
         };
-        let review = self.review_stages(s, files, allowed, manifest, skipped, warnings, receiver);
+        let review = self.review_stages(s, files, allowed, manifest, notes, receiver);
         // `load` first, so its fetch starts before the clone.
         match future::select(std::pin::pin!(load), std::pin::pin!(review)).await {
             Either::Left(((), review)) => review.await,
@@ -178,8 +177,8 @@ impl Engine {
 
     /// Clone, Finder (with the Sharded Rules next to it when the clone has tools and a rule is
     /// enabled), Verifier and the post-verify funnel for `targets`. Returns the findings to
-    /// post; files of a batch no Finder agent reviewed go to `skipped`, and every degradation
-    /// adds a note to `warnings`. The Verifier gets the requirements `requirements` delivers
+    /// post; files of a batch no Finder agent reviewed go to `notes.skipped`, and every
+    /// degradation adds a note to `notes.warnings`. The Verifier gets the requirements `requirements` delivers
     /// (none when it is closed).
     #[allow(clippy::too_many_arguments)]
     async fn review_stages(
@@ -188,8 +187,7 @@ impl Engine {
         files: Vec<FileDiff>,
         allowed: HashMap<String, CommentableRange>,
         manifest: &str,
-        skipped: &mut Vec<(String, SkipReason)>,
-        warnings: &mut Vec<String>,
+        notes: &mut ReviewNotes,
         requirements: oneshot::Receiver<Option<Arc<Requirements>>>,
     ) -> Result<ReviewOutput, EngineError> {
         let mode = s.mode;
@@ -200,7 +198,7 @@ impl Engine {
         let clone_started = Instant::now();
         let mut fallback_reason = None;
         let clone_spec = if s.small {
-            warnings.push(SMALL_PR_NOTE.into());
+            notes.warnings.push(SMALL_PR_NOTE.into());
             fallback_reason = Some("small_pr");
             None
         } else {
@@ -217,13 +215,13 @@ impl Engine {
                     }
                     Ok(Err(err)) => {
                         tracing::warn!(error = %err, "clone failed; reviewing the diff only");
-                        warnings.push(CODEBASE_UNAVAILABLE.into());
+                        notes.warnings.push(CODEBASE_UNAVAILABLE.into());
                         fallback_reason = Some("clone_failed");
                         None
                     }
                     Err(_elapsed) => {
                         tracing::warn!("clone cut by the finder deadline; reviewing the diff only");
-                        warnings.push(CODEBASE_UNAVAILABLE.into());
+                        notes.warnings.push(CODEBASE_UNAVAILABLE.into());
                         fallback_reason = Some("clone_timed_out");
                         None
                     }
@@ -291,7 +289,7 @@ impl Engine {
                 .len();
             // Without tool support the Verifier works from the diff as well.
             let verifier_toolbox = if finder.tools_unsupported {
-                warnings.push(TOOLS_UNSUPPORTED.into());
+                notes.warnings.push(TOOLS_UNSUPPORTED.into());
                 fallback_reason = Some("tools_unsupported");
                 None
             } else {
@@ -309,7 +307,7 @@ impl Engine {
                 synthesis_candidates: finder.synthesis_candidates,
             };
             let (candidates, filtered_dropped) =
-                collect_candidates(finder.tasks, mode, &batches, &allowed, skipped, warnings)?;
+                collect_candidates(finder.tasks, mode, &batches, &allowed, notes)?;
             // Every Finder candidate is queued for the Verifier (no count cap, spec §5).
             let queued = candidates.len();
             let mut report = if candidates.is_empty() {
@@ -343,7 +341,7 @@ impl Engine {
                 return Err(chat_error(err));
             }
             if report.dropped_unverified > 0 {
-                warnings.push(format!(
+                notes.warnings.push(format!(
                     "{} candidate finding(s) could not be verified and were omitted",
                     report.dropped_unverified
                 ));
@@ -374,7 +372,7 @@ impl Engine {
             (Vec::new(), 0)
         } else {
             if rules_tools_unsupported {
-                warnings.push(RULES_TOOLS_UNSUPPORTED.into());
+                notes.warnings.push(RULES_TOOLS_UNSUPPORTED.into());
             }
             (rule_findings, rules_budget_skipped)
         };
@@ -390,7 +388,7 @@ impl Engine {
             &files,
             &allowed,
             verified,
-            warnings,
+            notes,
         )
         .await;
 
@@ -401,7 +399,7 @@ impl Engine {
             finder.wrap_ups,
             rules_budget_skipped,
         ) {
-            warnings.push(warning);
+            notes.warnings.push(warning);
         }
         tracing::info!(
             review_id = s.usage.review_id.map(tracing::field::display),
@@ -468,7 +466,7 @@ async fn run_post_verify_funnel(
     files: &[FileDiff],
     allowed: &HashMap<String, CommentableRange>,
     verified: Vec<CandidateFinding>,
-    warnings: &mut Vec<String>,
+    notes: &mut ReviewNotes,
 ) -> (Vec<Suggestion>, String, usize) {
     let finding_paths = verified
         .iter()
@@ -491,7 +489,7 @@ async fn run_post_verify_funnel(
         }
     };
     if already_raised > 0 {
-        warnings.push(format!(
+        notes.warnings.push(format!(
             "{already_raised} finding(s) skipped: already raised in this PR's discussion."
         ));
     }

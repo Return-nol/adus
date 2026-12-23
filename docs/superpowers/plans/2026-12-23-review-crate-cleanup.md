@@ -101,7 +101,7 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
   - `engine/stages.rs`: `Stages`, `Deadlines`, `review_targets`, `review_stages`, `toolbox_for`, `run_post_verify_funnel`.
   - `engine.rs` keeps `Engine`, the constants, `review_pr`, the stop handling and `run`.
 - [x] 2.2 Add `PrContext { conn, git, repo_ref, repo, pr }`; use it in `TargetInput` and `Stages`.
-- [ ] 2.3 Add `ReviewNotes { skipped, warnings }`; pass it instead of the two `&mut Vec`s (`review_targets`, `review_stages`, `collect_candidates`, the funnel).
+- [x] 2.3 Add `ReviewNotes { skipped, warnings }`; pass it instead of the two `&mut Vec`s (`review_targets`, `review_stages`, `collect_candidates`, the funnel).
 - [ ] 2.4 Split `run` (257 lines) into `validate_push`, `report_no_model` and `review_open_pr` (today's `rest` block).
 - [ ] 2.5 Split `review_stages` (255 lines) into:
   - `acquire_workspace`: the clone and its fallback reason;

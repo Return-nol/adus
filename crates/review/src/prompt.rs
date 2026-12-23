@@ -552,6 +552,15 @@ impl ManifestFile {
     }
 }
 
+/// What the summary comment reports beside the findings, collected while a review runs.
+#[derive(Debug, Default)]
+pub(crate) struct ReviewNotes {
+    /// Files not reviewed, with the reason.
+    pub skipped: Vec<(String, SkipReason)>,
+    /// Degradations of this run (e.g. a fallback to the diff only), in the order they are shown.
+    pub warnings: Vec<String>,
+}
+
 /// Why a changed file was not reviewed in full (pre-Finder filtering or a failed/timed-out batch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkipReason {

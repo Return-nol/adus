@@ -37,7 +37,7 @@ use self::targets::{TargetInput, TargetPrep};
 use crate::budget::TokenBudget;
 pub use crate::error::EngineError;
 use crate::error::{db_error, timed_out};
-use crate::prompt::{REPLY_LABEL, adus_body, format_summary};
+use crate::prompt::{REPLY_LABEL, ReviewNotes, adus_body, format_summary};
 use crate::small_pr::is_small_pr;
 use crate::workspace::RepoCloner;
 
@@ -371,7 +371,7 @@ impl Engine {
                 ReviewMode::Specialists => self.specialists_review_timeout.max(self.review_timeout),
             };
         let rest = async {
-            let mut targets = match self
+            let targets = match self
                 .prepare_targets(TargetInput {
                     ctx,
                     pr_number,
@@ -441,7 +441,10 @@ impl Engine {
                 )),
                 requirements_context: settings.requirements_context,
             };
-            let mut warnings: Vec<String> = Vec::new();
+            let mut notes = ReviewNotes {
+                skipped: targets.skipped,
+                warnings: Vec::new(),
+            };
             let finish = async {
                 // Only skipped files left: no clone and no LLM, just the summary.
                 let output = if targets.files.is_empty() {
@@ -452,16 +455,15 @@ impl Engine {
                         targets.files,
                         targets.allowed,
                         &targets.manifest,
-                        &mut targets.skipped,
-                        &mut warnings,
+                        &mut notes,
                     )
                     .await?
                 };
                 let summary = format_summary(
                     &output.counts,
-                    &targets.skipped,
+                    &notes.skipped,
                     targets.ignored,
-                    &warnings,
+                    &notes.warnings,
                     confirmed_fixed,
                 );
                 let (summary, summary_redacted) = redact_owned(summary);

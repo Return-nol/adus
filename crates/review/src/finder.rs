@@ -36,7 +36,9 @@ use crate::parse::{
     dedup_exact, keep_valid_batch, parse_dismissed, parse_review_log, parse_submit_findings,
     parse_suggestions, submit_findings_tool_def, validate_batch_anchors,
 };
-use crate::prompt::{DiffBatch, SkipReason, build_finder_system_prompt, build_finder_user_prompt};
+use crate::prompt::{
+    DiffBatch, ReviewNotes, SkipReason, build_finder_system_prompt, build_finder_user_prompt,
+};
 use crate::redact::redact_secrets;
 use crate::specialists::{SpecialistKind, active_specialists};
 use crate::text::{or_none, truncate_with_marker, wrap};
@@ -322,8 +324,7 @@ pub(crate) fn collect_candidates(
     mode: ReviewMode,
     batches: &[DiffBatch<'_>],
     allowed: &HashMap<String, CommentableRange>,
-    skipped: &mut Vec<(String, SkipReason)>,
-    warnings: &mut Vec<String>,
+    notes: &mut ReviewNotes,
 ) -> Result<(Vec<CandidateFinding>, usize), EngineError> {
     if !tasks.is_empty() && tasks.iter().all(|task| task.result.is_err()) {
         return Err(all_failed(tasks));
@@ -376,13 +377,19 @@ pub(crate) fn collect_candidates(
                 continue;
             }
             Err(FinderFailure::TimedOut) => {
-                push_once(warnings, format!("{label} reviewer did not finish in time"));
+                push_once(
+                    &mut notes.warnings,
+                    format!("{label} reviewer did not finish in time"),
+                );
                 SkipReason::TimedOut
             }
             // The summary's token-budget note covers it; no per-reviewer note.
             Err(FinderFailure::TokenBudget) => SkipReason::TokenBudget,
             Err(FinderFailure::Agent(_)) if reviewed.contains(&task.batch) => {
-                push_once(warnings, format!("{label} reviewer did not complete"));
+                push_once(
+                    &mut notes.warnings,
+                    format!("{label} reviewer did not complete"),
+                );
                 continue;
             }
             Err(FinderFailure::Agent(AgentError::Unparseable(_))) => SkipReason::Unparseable,
@@ -408,7 +415,9 @@ pub(crate) fn collect_candidates(
                 reason = reason.as_str(),
                 "no finder agent reviewed a batch"
             );
-            skipped.extend(batch.files.iter().map(|file| (file.path.clone(), reason)));
+            notes
+                .skipped
+                .extend(batch.files.iter().map(|file| (file.path.clone(), reason)));
         }
     }
     Ok((
