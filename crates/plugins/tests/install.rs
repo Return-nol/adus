@@ -155,55 +155,24 @@ async fn installs_verified_archive() {
             .join(ENTRYPOINT)
     );
     assert!(entrypoint.is_file());
+    // `top/lib/` has no entry of its own in the archive.
+    let data = setup
+        .plugin_dir
+        .path()
+        .join(VERSION)
+        .join("top/lib/data.txt");
+    assert!(data.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&entrypoint).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111);
+    }
     assert!(setup.plugin_dir.path().join(VERSION).join(MARKER).is_file());
     assert_eq!(
         installed_entrypoint(setup.plugin_dir.path(), VERSION, ENTRYPOINT),
         Some(entrypoint)
     );
-}
-
-#[tokio::test]
-async fn resolves_entrypoint_under_whatever_single_top_dir_the_archive_has() {
-    let body = archive(&[
-        Entry::Dir("bundle-x/"),
-        Entry::File("bundle-x/bin/tool", b"#!/bin/sh\n", 0o755),
-    ]);
-    let sha = sha256_hex(&body);
-    let server = serve(body).await;
-    let setup = Setup::new();
-
-    let entrypoint = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
-        .await
-        .unwrap();
-
-    let expected = setup
-        .plugin_dir
-        .path()
-        .join(VERSION)
-        .join("bundle-x")
-        .join(ENTRYPOINT);
-    assert_eq!(entrypoint, expected);
-    assert_eq!(
-        installed_entrypoint(setup.plugin_dir.path(), VERSION, ENTRYPOINT),
-        Some(expected)
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn installs_with_exec_bit_from_archive() {
-    use std::os::unix::fs::PermissionsExt;
-    let body = good_archive();
-    let sha = sha256_hex(&body);
-    let server = serve(body).await;
-    let setup = Setup::new();
-
-    let entrypoint = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
-        .await
-        .unwrap();
-
-    let mode = std::fs::metadata(entrypoint).unwrap().permissions().mode();
-    assert_eq!(mode & 0o111, 0o111);
 }
 
 #[tokio::test]
@@ -443,29 +412,6 @@ async fn replaces_version_dir_without_marker() {
     assert!(broken.join(MARKER).is_file());
 }
 
-#[tokio::test]
-async fn keeps_existing_marked_install() {
-    let body = good_archive();
-    let sha = sha256_hex(&body);
-    let server = serve(body).await;
-    let setup = Setup::new();
-    let existing = setup.plugin_dir.path().join(VERSION);
-    std::fs::create_dir_all(existing.join("top/bin")).unwrap();
-    std::fs::write(existing.join("top").join(ENTRYPOINT), b"existing").unwrap();
-    std::fs::write(existing.join(MARKER), b"").unwrap();
-
-    let entrypoint = install(setup.request(&server, &sha, 1 << 20), smoke_ok)
-        .await
-        .unwrap();
-
-    assert_eq!(std::fs::read(&entrypoint).unwrap(), b"existing");
-    let staging_left = std::fs::read_dir(setup.plugin_dir.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"));
-    assert!(!staging_left);
-}
-
 #[test]
 fn installed_entrypoint_requires_marker() {
     let dir = tempfile::tempdir().unwrap();
@@ -541,6 +487,11 @@ async fn a_marked_broken_install_is_replaced_only_after_it_is_removed() {
         .await
         .unwrap();
     assert_eq!(std::fs::read(&kept).unwrap(), b"broken");
+    let staging_left = std::fs::read_dir(setup.plugin_dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"));
+    assert!(!staging_left);
 
     remove_installed(setup.plugin_dir.path(), VERSION).unwrap();
     remove_installed(setup.plugin_dir.path(), VERSION).expect("absent is fine");

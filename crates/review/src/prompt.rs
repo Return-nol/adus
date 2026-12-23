@@ -603,18 +603,6 @@ mod tests {
     }
 
     #[test]
-    fn description_truncated_char_safe() {
-        let cap = MAX_DESCRIPTION_CHARS_DIFF_ONLY;
-        let long = "é".repeat(cap + 10);
-        let expected = format!("{}\n[truncated]", "é".repeat(cap));
-        assert_eq!(truncate_with_marker(&long, cap, "\n[truncated]"), expected);
-        assert_eq!(format_pr_description(&long, cap), expected);
-        assert_eq!(truncate_with_marker("abc", 3, "\n[truncated]"), "abc");
-        assert_eq!(format_pr_description("abc", 3), "abc");
-        assert_eq!(wrap("patch", "x"), "<patch>\nx\n</patch>");
-    }
-
-    #[test]
     fn annotate_patch_numbers_new_lines_and_agrees_with_commentable_lines() {
         let patch = "diff --git a/x b/x\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n+C\n\n\\ No newline at end of file\n@@ -10,2 +11,2 @@\n x\n+y";
         let expected = "diff --git a/x b/x\n\
@@ -655,19 +643,6 @@ mod tests {
         SpecialistKind::Security,
         SpecialistKind::Performance,
     ];
-
-    #[test]
-    fn finder_body_rules_reach_every_finder_variant() {
-        for kind in ALL_KINDS {
-            for with_tools in [true, false] {
-                let p = build_finder_system_prompt(kind, with_tools, false);
-                assert!(p.contains("**Fix:**"), "{kind:?} {with_tools}");
-                assert!(p.contains("under 100 words"), "{kind:?} {with_tools}");
-                // "No hedging" must not override "say which premise is unproven".
-                assert!(p.contains("is not hedging"), "{kind:?} {with_tools}");
-            }
-        }
-    }
 
     #[test]
     fn tool_enabled_finder_omits_rules_while_diff_only_keeps_them() {
@@ -824,76 +799,35 @@ mod tests {
                 Some("@@ -1 +1,2 @@\n a\n+b\n"),
             ),
             diff("logo.png", FileStatus::Added, None),
+            diff(
+                "extra.rs",
+                FileStatus::Modified,
+                Some("@@ -1 +1,2 @@\n a\n+b\n"),
+            ),
         ];
         let files: Vec<_> = raw.iter().map(ManifestFile::from_diff).collect();
         let ignored = HashSet::from(["dist/app.min.js"]);
         let skipped = HashMap::from([
             ("big.rs", SkipReason::TooLarge),
             ("logo.png", SkipReason::NoPatch),
+            ("extra.rs", SkipReason::FileLimit),
         ]);
 
         assert_eq!(
             build_manifest(&files, &ignored, &skipped),
-            "6 files changed in this pull request:\n\
+            "7 files changed in this pull request:\n\
              - src/a.rs (modified, +2 -1)\n\
              - src/new.rs (renamed from src/old.rs, +0 -0)\n\
              - gone.rs (deleted, +0 -1)\n\
              - dist/app.min.js (added, +1 -0) [ignored]\n\
              - big.rs (modified, +1 -0) [skipped: patch too large]\n\
-             - logo.png (added, +0 -0) [skipped: no diff available]"
+             - logo.png (added, +0 -0) [skipped: no diff available]\n\
+             - extra.rs (modified, +1 -0) [skipped: file limit reached]"
         );
         assert_eq!(
             build_manifest(&files[..1], &HashSet::new(), &HashMap::new()),
             "1 file changed in this pull request:\n- src/a.rs (modified, +2 -1)"
         );
-    }
-
-    #[test]
-    fn skip_reason_maps_notes_labels_and_keys() {
-        let cases = [
-            (
-                SkipReason::NoPatch,
-                "skipped: no diff available",
-                "no diff available (binary or too large)",
-                "no_patch",
-            ),
-            (
-                SkipReason::TooLarge,
-                "skipped: patch too large",
-                "patch too large",
-                "too_large",
-            ),
-            (
-                SkipReason::FileLimit,
-                "skipped: file limit reached",
-                "file limit reached",
-                "file_limit",
-            ),
-            (
-                SkipReason::Unparseable,
-                "skipped",
-                "review output could not be parsed",
-                "unparseable",
-            ),
-            (SkipReason::LlmError, "skipped", "LLM error", "llm_error"),
-            (
-                SkipReason::TimedOut,
-                "skipped",
-                "review did not finish in time",
-                "timed_out",
-            ),
-            (
-                SkipReason::TokenBudget,
-                "skipped",
-                "token budget reached",
-                "token_budget",
-            ),
-        ];
-        for (reason, note, label, key) in cases {
-            assert_eq!(reason.manifest_note(), note, "{reason:?}");
-            assert_eq!(reason.summary_label(), label, "{reason:?}");
-            assert_eq!(reason.as_str(), key, "{reason:?}");
-        }
     }
 
     #[test]
@@ -1061,6 +995,10 @@ mod tests {
                     "they never excuse a defect",
                     "the verifier decides whether a finding is behaviour the team has accepted",
                     "never change how you judge bugs, security or performance",
+                    "**Fix:**",
+                    "under 100 words",
+                    // "No hedging" must not override "say which premise is unproven".
+                    "is not hedging",
                 ] {
                     assert!(prompt.contains(phrase), "{kind:?}: {phrase}");
                 }

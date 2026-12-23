@@ -42,12 +42,6 @@ pub async fn count(pool: &PgPool) -> Result<i64> {
         .await
 }
 
-pub async fn count_active_admins(pool: &PgPool) -> Result<i64> {
-    sqlx::query_scalar("SELECT count(*) FROM users WHERE role = 'admin' AND NOT disabled")
-        .fetch_one(pool)
-        .await
-}
-
 pub async fn insert(
     pool: &PgPool,
     email: &str,
@@ -230,28 +224,6 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../migrations")]
-    async fn count_active_admins_ignores_disabled(pool: PgPool) {
-        let a = insert(&pool, "a@x.io", "h", Role::Admin, None)
-            .await
-            .unwrap();
-        insert(&pool, "b@x.io", "h", Role::Admin, None)
-            .await
-            .unwrap();
-        insert(&pool, "c@x.io", "h", Role::User, None)
-            .await
-            .unwrap();
-        assert_eq!(count_active_admins(&pool).await.unwrap(), 2);
-
-        let patch = UserPatch {
-            disabled: Some(true),
-            ..Default::default()
-        };
-        update(&pool, a.id, patch).await.unwrap();
-        assert_eq!(count_active_admins(&pool).await.unwrap(), 1);
-        assert_eq!(count(&pool).await.unwrap(), 3);
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
     async fn github_login_set_clear_and_lookup(pool: PgPool) {
         let u = insert(&pool, "a@x.io", "h", Role::User, None)
             .await
@@ -280,6 +252,14 @@ mod tests {
         assert!(by_github_login(&pool, "octo").await.unwrap().is_none());
     }
 
+    async fn active_admins(pool: &PgPool) -> usize {
+        let users = list(pool).await.unwrap();
+        users
+            .iter()
+            .filter(|u| u.role == Role::Admin && !u.disabled)
+            .count()
+    }
+
     fn demote() -> UserPatch {
         UserPatch {
             role: Some(Role::User),
@@ -304,7 +284,7 @@ mod tests {
             update_guarded(&pool, admin.id, disable).await.unwrap(),
             GuardedUpdate::LastAdmin
         ));
-        assert_eq!(count_active_admins(&pool).await.unwrap(), 1);
+        assert_eq!(active_admins(&pool).await, 1);
 
         // Perubahan lain tetap boleh.
         let login = UserPatch {
@@ -315,29 +295,17 @@ mod tests {
             update_guarded(&pool, admin.id, login).await.unwrap(),
             GuardedUpdate::Updated(_)
         ));
-    }
 
-    #[sqlx::test(migrations = "../../migrations")]
-    async fn guarded_update_allows_demoting_when_another_admin_exists(pool: PgPool) {
-        let a = insert(&pool, "a@x.io", "h", Role::Admin, None)
+        // `count` decides whether setup is still open: it includes disabled and non-admin users.
+        let user = insert(&pool, "b@x.io", "h", Role::User, None)
             .await
             .unwrap();
-        insert(&pool, "b@x.io", "h", Role::Admin, None)
-            .await
-            .unwrap();
-        let GuardedUpdate::Updated(user) = update_guarded(&pool, a.id, demote()).await.unwrap()
-        else {
-            panic!("expected Updated");
+        let disable = UserPatch {
+            disabled: Some(true),
+            ..Default::default()
         };
-        assert_eq!(user.role, Role::User);
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
-    async fn guarded_update_unknown_id_is_not_found(pool: PgPool) {
-        let result = update_guarded(&pool, Uuid::new_v4(), demote())
-            .await
-            .unwrap();
-        assert!(matches!(result, GuardedUpdate::NotFound));
+        update_guarded(&pool, user.id, disable).await.unwrap();
+        assert_eq!(count(&pool).await.unwrap(), 2);
     }
 
     /// Satu transaksi menahan kunci admin sambil menurunkan admin A; demosi B yang masuk
@@ -369,14 +337,6 @@ mod tests {
 
         let result = other.await.unwrap().unwrap();
         assert!(matches!(result, GuardedUpdate::LastAdmin));
-        assert_eq!(count_active_admins(&pool).await.unwrap(), 1);
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
-    async fn insert_with_github_login(pool: PgPool) {
-        let u = insert(&pool, "a@x.io", "h", Role::User, Some("Octo"))
-            .await
-            .unwrap();
-        assert_eq!(u.github_login.as_deref(), Some("Octo"));
+        assert_eq!(active_admins(&pool).await, 1);
     }
 }

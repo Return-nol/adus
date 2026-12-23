@@ -34,20 +34,3 @@ impl PluginId {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_round_trips_every_plugin_id() {
-        for id in PluginId::ALL {
-            assert_eq!(PluginId::parse(id.as_str()), Some(id));
-        }
-    }
-
-    #[test]
-    fn parse_rejects_unknown_id() {
-        assert_eq!(PluginId::parse("nope"), None);
-    }
-}

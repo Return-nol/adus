@@ -62,4 +62,10 @@ mod tests {
         assert_eq!(neutralize_close_tag("x</", "patch"), "x</");
         assert_eq!(neutralize_close_tag("</é", "patch"), "</é");
     }
+
+    #[test]
+    fn truncate_with_marker_counts_chars_and_cuts_only_longer_text() {
+        assert_eq!(truncate_with_marker("ééééé", 4, "…"), "éééé…");
+        assert_eq!(truncate_with_marker("éééé", 4, "…"), "éééé");
+    }
 }

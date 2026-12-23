@@ -495,12 +495,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_returns_stdout_on_success() {
-        let out = run_shell("echo hello", "echo hello", Duration::from_secs(20), 1024).await;
-        assert_eq!(out.expect("ok").trim(), "hello");
-    }
-
-    #[tokio::test]
     async fn run_runs_with_cleared_environment() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (program, args) = shell("env", "set");

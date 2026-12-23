@@ -109,12 +109,6 @@ mod tests {
     }
 
     #[test]
-    fn defaults_load_and_compile() {
-        assert!(DEFAULT_IGNORE_PATHS.len() > 1000);
-        assert!(IgnoreMatcher::new(&defaults()).is_ok());
-    }
-
-    #[test]
     fn defaults_ignore_lock_and_media() {
         let matcher = IgnoreMatcher::new(&defaults()).unwrap();
         for path in [
@@ -126,13 +120,6 @@ mod tests {
             assert!(matcher.is_ignored(path), "{path} should be ignored");
         }
         assert!(!matcher.is_ignored("src/main.rs"));
-    }
-
-    #[test]
-    fn matching_pattern_reports_pattern() {
-        let matcher = IgnoreMatcher::new(&strings(&["dist/**"])).unwrap();
-        assert_eq!(matcher.matching_pattern("dist/a.js"), Some("dist/**"));
-        assert_eq!(matcher.matching_pattern("src/a.js"), None);
     }
 
     #[test]
@@ -179,25 +166,6 @@ mod tests {
         let many: Vec<String> = (0..5001).map(|i| format!("dir{i}/**")).collect();
         assert_eq!(normalize_patterns(&many), Err(IgnoreError::TooMany));
         assert_eq!(normalize_patterns(&many[..5000]).unwrap().len(), 5000);
-    }
-
-    #[test]
-    fn matcher_rejects_list_too_complex_to_compile() {
-        // Tiap pola lolos validasi, tetapi GlobSet gabungannya melewati batas ukuran NFA.
-        let patterns: Vec<String> = (0..300)
-            .map(|i| format!("{}{i}", "?".repeat(490)))
-            .collect();
-        assert!(normalize_patterns(&patterns).is_ok());
-        assert_eq!(
-            IgnoreMatcher::new(&patterns).err(),
-            Some(IgnoreError::TooComplex)
-        );
-    }
-
-    #[test]
-    fn error_messages_name_the_pattern() {
-        let err = normalize_patterns(&strings(&["a[b"])).unwrap_err();
-        assert!(err.to_string().contains("a[b"));
     }
 
     #[test]

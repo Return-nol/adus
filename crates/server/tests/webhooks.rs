@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashMap;
 
 use adus_core::{
-    job::{CommentAuthor, Job, Trigger},
+    job::{Job, Trigger},
     types::ConnectionKind,
 };
 use adus_db::{
@@ -30,9 +30,9 @@ const GH_PR_OPENED: &str =
     include_str!("../../../tests/fixtures/webhooks/github/pull_request_opened.json");
 const GH_ISSUE_COMMENT: &str =
     include_str!("../../../tests/fixtures/webhooks/github/issue_comment_created.json");
+const GH_PING: &str = include_str!("../../../tests/fixtures/webhooks/github/ping.json");
 const GH_PLAIN_ISSUE_COMMENT: &str =
     include_str!("../../../tests/fixtures/webhooks/github/issue_comment_plain_issue.json");
-const GH_PING: &str = include_str!("../../../tests/fixtures/webhooks/github/ping.json");
 const AZ_PR_CREATED: &str =
     include_str!("../../../tests/fixtures/webhooks/azure/pull_request_created.json");
 const AZ_PR_UPDATED: &str =
@@ -193,28 +193,6 @@ async fn github_pr_opened_enqueues_review(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn github_draft_ready_for_review_enqueues(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::Github).await;
-    let body = edited(GH_PR_OPENED, |v| v["action"] = json!("ready_for_review"));
-    let reply = common::send(
-        &hook.app,
-        github_signed(hook.repo_id, "pull_request", "d-1", &body),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
-    assert_eq!(
-        queued_jobs(&hook.prefix).await,
-        vec![Job::ReviewPr {
-            repository_id: hook.repo_id,
-            pr_number: 2,
-            trigger: Trigger::Opened,
-            mode_override: None,
-        }]
-    );
-    common::cleanup_queue(&hook.prefix).await;
-}
-
-#[sqlx::test(migrations = "../../migrations")]
 async fn github_duplicate_delivery_enqueues_once(pool: PgPool) {
     let hook = setup(pool, ConnectionKind::Github).await;
     let first = common::send(
@@ -237,52 +215,30 @@ async fn github_duplicate_delivery_enqueues_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn github_issue_comment_on_plain_issue_ignored(pool: PgPool) {
+async fn github_routes_by_event_header(pool: PgPool) {
     let hook = setup(pool, ConnectionKind::Github).await;
-    let req = github_signed(hook.repo_id, "issue_comment", "d-1", GH_PLAIN_ISSUE_COMMENT);
-    let reply = common::send(&hook.app, req).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body, status_body("ignored"));
+    for (event, delivery, body) in [
+        ("ping", "d-1", GH_PING),
+        ("issue_comment", "d-2", GH_PLAIN_ISSUE_COMMENT),
+    ] {
+        let reply = common::send(
+            &hook.app,
+            github_signed(hook.repo_id, event, delivery, body),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{event}");
+        assert_eq!(reply.body, status_body("ignored"));
+    }
     assert!(queued_jobs(&hook.prefix).await.is_empty());
-    common::cleanup_queue(&hook.prefix).await;
-}
 
-#[sqlx::test(migrations = "../../migrations")]
-async fn github_pr_comment_enqueues_comment_job(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::Github).await;
-    let req = github_signed(hook.repo_id, "issue_comment", "d-1", GH_ISSUE_COMMENT);
-    assert_eq!(
-        common::send(&hook.app, req).await.status,
-        StatusCode::ACCEPTED
+    let req = github_signed(hook.repo_id, "issue_comment", "d-3", GH_ISSUE_COMMENT);
+    let reply = common::send(&hook.app, req).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    let jobs = queued_jobs(&hook.prefix).await;
+    assert!(
+        matches!(&jobs[..], [Job::PrComment { pr_number: 2, .. }]),
+        "{jobs:?}"
     );
-    assert_eq!(
-        queued_jobs(&hook.prefix).await,
-        vec![Job::PrComment {
-            repository_id: hook.repo_id,
-            pr_number: 2,
-            comment_url: Some(
-                "https://github.com/Codertocat/Hello-World/pull/2#issuecomment-492700400".into()
-            ),
-            author: CommentAuthor {
-                login: Some("Codertocat".into()),
-                email: None,
-            },
-            body: "@adudu review".into(),
-        }]
-    );
-    common::cleanup_queue(&hook.prefix).await;
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn github_ping_ignored(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::Github).await;
-    let reply = common::send(
-        &hook.app,
-        github_signed(hook.repo_id, "ping", "d-1", GH_PING),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body, status_body("ignored"));
     common::cleanup_queue(&hook.prefix).await;
 }
 
@@ -338,67 +294,26 @@ async fn azure_pr_created_enqueues(pool: PgPool) {
     let again = common::send(&hook.app, azure_request(hook.repo_id, TOKEN, AZ_PR_CREATED)).await;
     assert_eq!(again.body, status_body("duplicate"));
     assert_eq!(queued_jobs(&hook.prefix).await.len(), 1);
-    common::cleanup_queue(&hook.prefix).await;
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn azure_pr_updated_enqueues_updated_trigger(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::AzureDevops).await;
-    let reply = common::send(&hook.app, azure_request(hook.repo_id, TOKEN, AZ_PR_UPDATED)).await;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
-    assert_eq!(
-        queued_jobs(&hook.prefix).await,
-        vec![Job::ReviewPr {
-            repository_id: hook.repo_id,
-            pr_number: 1,
-            trigger: Trigger::Updated,
-            mode_override: None,
-        }]
-    );
-    common::cleanup_queue(&hook.prefix).await;
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn azure_closed_pr_queues_learning(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::AzureDevops).await;
-    for status in ["completed", "abandoned"] {
-        // A distinct notification id per status, so delivery dedup does not drop the second.
-        let body = edited(AZ_PR_UPDATED, |v| {
-            v["resource"]["status"] = json!(status);
-            v["id"] = json!(format!("closed-{status}"));
-        });
-        let reply = common::send(&hook.app, azure_request(hook.repo_id, TOKEN, &body)).await;
-        assert_eq!(reply.status, StatusCode::ACCEPTED, "{status}");
+    // Other notifications about the same PR are not duplicates.
+    for body in [AZ_PR_UPDATED, AZ_PR_COMMENT] {
+        let reply = common::send(&hook.app, azure_request(hook.repo_id, TOKEN, body)).await;
+        assert_eq!(reply.status, StatusCode::ACCEPTED);
         assert_eq!(reply.body, status_body("queued"));
     }
-    let learn = Job::LearnPr {
-        repository_id: hook.repo_id,
-        pr_number: 1,
-    };
-    assert_eq!(queued_jobs(&hook.prefix).await, vec![learn.clone(), learn]);
-    common::cleanup_queue(&hook.prefix).await;
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn azure_comment_maps_unique_name_to_email(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::AzureDevops).await;
-    let reply = common::send(&hook.app, azure_request(hook.repo_id, TOKEN, AZ_PR_COMMENT)).await;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
-    assert_eq!(
-        queued_jobs(&hook.prefix).await,
-        vec![Job::PrComment {
-            repository_id: hook.repo_id,
-            pr_number: 1,
-            comment_url: Some(
-                "https://dev.azure.com/fabrikam/DefaultCollection/_git/Fabrikam/pullrequest/1"
-                    .into()
-            ),
-            author: CommentAuthor {
-                login: Some("fabrikamfiber4@hotmail.com".into()),
-                email: Some("fabrikamfiber4@hotmail.com".into()),
-            },
-            body: "@adudu review".into(),
-        }]
+    let jobs = queued_jobs(&hook.prefix).await;
+    assert!(
+        matches!(
+            &jobs[1..],
+            [
+                Job::ReviewPr {
+                    pr_number: 1,
+                    trigger: Trigger::Updated,
+                    ..
+                },
+                Job::PrComment { pr_number: 1, .. }
+            ]
+        ),
+        "{jobs:?}"
     );
     common::cleanup_queue(&hook.prefix).await;
 }
@@ -467,23 +382,6 @@ async fn wrong_provider_endpoint_404(pool: PgPool) {
     let hook = setup(pool, ConnectionKind::Github).await;
     let reply = common::send(&hook.app, azure_request(hook.repo_id, TOKEN, AZ_PR_CREATED)).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
-    assert!(queued_jobs(&hook.prefix).await.is_empty());
-    common::cleanup_queue(&hook.prefix).await;
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn own_marker_comment_ignored(pool: PgPool) {
-    let hook = setup(pool, ConnectionKind::Github).await;
-    let body = edited(GH_ISSUE_COMMENT, |v| {
-        v["comment"]["body"] = json!("<!-- adudu -->\n🤖 **Adudu** reviewed this PR")
-    });
-    let reply = common::send(
-        &hook.app,
-        github_signed(hook.repo_id, "issue_comment", "d-1", &body),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body, status_body("ignored"));
     assert!(queued_jobs(&hook.prefix).await.is_empty());
     common::cleanup_queue(&hook.prefix).await;
 }

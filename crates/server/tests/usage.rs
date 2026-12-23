@@ -365,6 +365,7 @@ async fn user_role_can_read_usage_but_not_edit_keys(pool: PgPool) {
     let list = send(&app, get("/api/v1/ai-providers", Some(&user))).await;
     assert_eq!(list.body[0]["keys"][0]["key_last4"], "3456");
 
+    let settings = send(&app, get("/api/v1/settings", Some(&user))).await.body;
     let key_uri = format!("/api/v1/ai-keys/{key}");
     let provider_uri = format!("/api/v1/ai-providers/{provider}");
     let attempts = [
@@ -396,6 +397,8 @@ async fn user_role_can_read_usage_but_not_edit_keys(pool: PgPool) {
         assert_eq!(reply.body["error"]["code"], "forbidden");
     }
     // Tidak ada yang berubah.
+    let now = send(&app, get("/api/v1/settings", Some(&user))).await;
+    assert_eq!(now.body, settings);
     let list = send(&app, get("/api/v1/ai-providers", Some(&admin))).await;
     assert_eq!(list.body[0]["name"], "OpenAI");
     assert_eq!(list.body[0]["keys"][0]["key_last4"], "3456");

@@ -274,11 +274,6 @@ mod tests {
             .collect();
         let got: Vec<&str> = hits.iter().map(|h| h.kind.as_str()).collect();
         assert_eq!(got, kept);
-    }
-
-    #[test]
-    fn query_keeps_signature_of_methods() {
-        let hits = parse_query(QUERY_FUZZY).expect("parse");
         assert!(
             hits.iter()
                 .any(|h| h.qualified_name == "Cache::new" && h.signature.is_some())

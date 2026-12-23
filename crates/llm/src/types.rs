@@ -626,6 +626,9 @@ mod tests {
 
     #[test]
     fn reasoning_reads_each_provider_format() {
+        // Gemini's `thoughtSignature` is kept on the tool call as is: an opaque string, not JSON.
+        let mut gemini = response(None, None);
+        gemini.tool_calls[0].provider_meta = Some("CpUBAdHtim9rZXk=".into());
         let cases = [
             // OpenAI-compatible: `reasoning` repeating `reasoning_content` is shown once.
             (
@@ -654,7 +657,7 @@ mod tests {
                 ),
                 Some("c"),
             ),
-            // Gemini `thoughtSignature` is an opaque string, not reasoning.
+            (gemini, None),
             (response(None, None), None),
         ];
         for (resp, expected) in cases {

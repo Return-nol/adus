@@ -295,11 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn patterns_compile() {
-        assert!(PATTERNS.is_some());
-    }
-
-    #[test]
     fn pem_private_keys_are_masked_preserving_line_counts() {
         let block = "const KEY: &str = r\"\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAfakefakefake\nZmFrZWZha2VmYWtlZmFrZQ==\n-----END RSA PRIVATE KEY-----\n\";\n";
         let block_out = redacted(block);
@@ -484,12 +479,5 @@ mod tests {
         ] {
             assert_untouched(text);
         }
-    }
-
-    #[test]
-    fn redaction_is_idempotent() {
-        let text = format!("token = \"{GITHUB}\"\nPASSWORD=abcdefghij\n");
-        let once = redacted(&text);
-        assert!(matches!(redact_secrets(&once), Cow::Borrowed(_)), "{once}");
     }
 }

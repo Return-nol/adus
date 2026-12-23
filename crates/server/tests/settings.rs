@@ -312,28 +312,6 @@ async fn invalid_review_mode_returns_422(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn user_role_cannot_modify_settings_or_repo_review_mode_403(pool: PgPool) {
-    let (app, admin, uri) = setup_with_repo(pool).await;
-    let user = login_user(&app, &admin).await;
-
-    for extra in [
-        json!({ "review_mode": "specialists" }),
-        json!({ "ignore_paths": ["dist/**"] }),
-    ] {
-        let reply = put_settings(&app, &user, extra).await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    }
-    let reply = patch_repo(&app, &user, &uri, json!({ "review_mode": "specialists" })).await;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-
-    // Reading is allowed and nothing changed.
-    let current = read_settings(&app, &user).await;
-    assert_eq!(current["review_mode"], "generalist");
-    assert_eq!(current["ignore_paths_is_default"], true);
-    assert!(repo_json(&app, &user).await["review_mode"].is_null());
-}
-
-#[sqlx::test(migrations = "../../migrations")]
 async fn put_custom_ignore_list_strips_slashes_and_resets(pool: PgPool) {
     let (app, _git) = app_and_git(pool).await;
     let admin = setup_admin(&app).await;

@@ -94,13 +94,6 @@ async fn enqueue_then_next_then_ack() {
 }
 
 #[tokio::test]
-async fn connect_twice_ignores_existing_group() {
-    let (_queue, prefix) = new_queue().await;
-    Queue::connect(&redis_url(), &prefix).await.unwrap();
-    cleanup(&prefix).await;
-}
-
-#[tokio::test]
 async fn enqueue_once_adds_one_entry_per_key() {
     let (queue, prefix) = new_queue().await;
     assert!(queue.enqueue_once(&review_job(1), "gh:d-1").await.unwrap());
@@ -393,5 +386,30 @@ async fn cache_set_get_and_del() {
     queue.cache_del("models:test").await.unwrap();
     assert_eq!(queue.cache_get("models:test").await.unwrap(), None);
 
+    cleanup(&prefix).await;
+}
+
+#[tokio::test]
+async fn heartbeat_visible_then_expires() {
+    let (queue, prefix) = new_queue().await;
+
+    queue.heartbeat("worker-a").await.unwrap();
+    queue.heartbeat("worker-b").await.unwrap();
+
+    let mut live = queue.live_workers().await.unwrap();
+    live.sort();
+    assert_eq!(live, vec!["worker-a".to_string(), "worker-b".to_string()]);
+    let key = format!("{prefix}:worker:worker-a:hb");
+    let mut conn = raw_connection().await;
+    let ttl: i64 = conn.ttl(&key).await.unwrap();
+    assert!((1..=30).contains(&ttl), "ttl {ttl}");
+
+    // Mempercepat kedaluwarsa (EX 30 terlalu lama untuk test).
+    let _: () = conn.pexpire(&key, 1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        queue.live_workers().await.unwrap(),
+        vec!["worker-b".to_string()]
+    );
     cleanup(&prefix).await;
 }

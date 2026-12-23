@@ -744,4 +744,6 @@ async fn repository_learning_mode_round_trip(pool: PgPool) {
     let body = json!({ "learning_mode": "off" });
     let reply = send(&app, json_req("PATCH", &uri, &body, Some(&user))).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let repos = send(&app, get("/api/v1/repositories", Some(&admin))).await;
+    assert_eq!(repos.body[0]["learning_mode"], "auto");
 }

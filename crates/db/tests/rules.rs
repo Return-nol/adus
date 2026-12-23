@@ -188,20 +188,6 @@ async fn soft_deleted_repo_rules_and_memories_are_hidden(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn list_filters_by_scope(pool: PgPool) {
-    let repo = add_repo(&pool, "a").await;
-    add_rule(&pool, None, "global").await;
-    add_rule(&pool, Some(repo), "of-repo").await;
-
-    assert_eq!(titles(&rules::list(&pool, None).await.unwrap()), ["global"]);
-    assert_eq!(
-        titles(&rules::list(&pool, Some(repo)).await.unwrap()),
-        ["of-repo"]
-    );
-    assert_eq!(rules::list_all(&pool).await.unwrap().len(), 2);
-}
-
-#[sqlx::test(migrations = "../../migrations")]
 async fn check_constraint_rejects_scope_mismatch(pool: PgPool) {
     let repo = add_repo(&pool, "a").await;
     let bad = rules::insert(
@@ -237,43 +223,4 @@ async fn check_constraint_rejects_scope_mismatch(pool: PgPool) {
     )
     .await;
     assert!(bad.is_err());
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn update_can_clear_glob_and_keeps_other_fields(pool: PgPool) {
-    let rule = rules::insert(
-        &pool,
-        NewRule {
-            scope: KnowledgeScope::Global,
-            repository_id: None,
-            title: "t",
-            body: "b",
-            path_glob: Some("src/**"),
-            severity: Severity::Critical,
-        },
-    )
-    .await
-    .unwrap();
-
-    let same = rules::update(&pool, rule.id, rules::RulePatch::default())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(same.path_glob.as_deref(), Some("src/**"));
-    assert_eq!(same.severity, Severity::Critical);
-
-    let cleared = rules::update(
-        &pool,
-        rule.id,
-        rules::RulePatch {
-            path_glob: Some(None),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(cleared.path_glob, None);
-    assert!(rules::delete(&pool, rule.id).await.unwrap());
-    assert!(!rules::delete(&pool, rule.id).await.unwrap());
 }

@@ -1806,7 +1806,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn find_callers_matches_literal_names() {
+    async fn code_index_tools_take_odd_names_and_reject_empty_or_long_ones() {
         let canned = Canned {
             callers: vec![caller("lookup", "src/a.rs", 1, &[1])],
             ..Canned::default()

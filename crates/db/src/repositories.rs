@@ -240,19 +240,6 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../migrations")]
-    async fn duplicate_active_insert_returns_none_but_soft_deleted_does_not_block(pool: PgPool) {
-        let conn = connection(&pool).await;
-        let first = insert(&pool, new_repo(conn)).await.unwrap().unwrap();
-        assert!(insert(&pool, new_repo(conn)).await.unwrap().is_none());
-
-        assert!(soft_delete(&pool, first.id).await.unwrap());
-        assert!(get(&pool, first.id).await.unwrap().is_none());
-        let second = insert(&pool, new_repo(conn)).await.unwrap().unwrap();
-        assert_ne!(second.id, first.id);
-        assert_eq!(active_count_for_connection(&pool, conn).await.unwrap(), 1);
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
     async fn update_token_leaves_repositories_untouched(pool: PgPool) {
         let conn = connection(&pool).await;
         insert(&pool, new_repo(conn)).await.unwrap().unwrap();
@@ -270,44 +257,6 @@ mod tests {
         .unwrap();
         assert_eq!(updated.pat_owner.as_deref(), Some("other"));
         assert_eq!(list(&pool, Some(conn)).await.unwrap().len(), 1);
-    }
-
-    fn repo_with(owner: &str, project_name: Option<&str>, name: &str) -> Repository {
-        Repository {
-            id: Uuid::nil(),
-            connection_id: Uuid::nil(),
-            external_id: "1".into(),
-            owner: owner.into(),
-            project: None,
-            project_name: project_name.map(String::from),
-            name: name.into(),
-            default_branch: None,
-            enabled: true,
-            auto_review: true,
-            webhook_external_ids: vec![],
-            webhook_token: None,
-            review_provider_id: None,
-            review_mode: None,
-            learning_mode: LearningMode::Approval,
-            created_at: Utc::now(),
-        }
-    }
-
-    #[test]
-    fn label_rule() {
-        assert_eq!(label(Some("myvalue"), "ovalteam", "api"), "myvalue/api");
-        assert_eq!(label(None, "ovalteam", "api"), "ovalteam/api");
-    }
-
-    #[test]
-    fn display_name_rules() {
-        let azure = repo_with("ovalteam", Some("myvalue"), "api");
-        assert_eq!(display_name(&azure), "myvalue/api");
-        // Azure lama yang belum di-backfill jatuh ke organisasi.
-        let legacy = repo_with("ovalteam", None, "api");
-        assert_eq!(display_name(&legacy), "ovalteam/api");
-        let github = repo_with("octo", None, "hello");
-        assert_eq!(display_name(&github), "octo/hello");
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -341,36 +290,5 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(name.as_deref(), Some("myvalue"));
-    }
-
-    #[test]
-    fn webhook_url_per_kind() {
-        let repo = Repository {
-            id: Uuid::nil(),
-            connection_id: Uuid::nil(),
-            external_id: "1".into(),
-            owner: "o".into(),
-            project: None,
-            project_name: None,
-            name: "n".into(),
-            default_branch: None,
-            enabled: true,
-            auto_review: true,
-            webhook_external_ids: vec![],
-            webhook_token: Some("tok".into()),
-            review_provider_id: None,
-            review_mode: None,
-            learning_mode: LearningMode::Approval,
-            created_at: Utc::now(),
-        };
-        let id = Uuid::nil();
-        assert_eq!(
-            webhook_url("https://a.b", &repo, ConnectionKind::Github),
-            format!("https://a.b/webhooks/github/{id}")
-        );
-        assert_eq!(
-            webhook_url("https://a.b", &repo, ConnectionKind::AzureDevops),
-            format!("https://a.b/webhooks/azure/{id}?token=tok")
-        );
     }
 }

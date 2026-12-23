@@ -477,40 +477,8 @@ async fn pr_diff_builds_patch_from_contents_and_strips_leading_slash() {
         files[3].patch.as_deref(),
         Some("@@ -1,2 +1,2 @@\n 1\n-2\n+3\n")
     );
-}
-
-#[tokio::test]
-async fn binary_content_gives_none_patch() {
-    let server = MockServer::start().await;
-    mock_pr_iterations_and_changes(&server).await;
-    for (p, sha) in [
-        ("/src/a.rs", "mergebase"),
-        ("/src/a.rs", "headsha"),
-        ("/src/new.rs", "headsha"),
-        ("/src/gone.rs", "mergebase"),
-        ("/src/orig.rs", "mergebase"),
-        ("/src/moved.rs", "headsha"),
-    ] {
-        mock_item(&server, p, sha, text("t\n")).await;
-    }
-    mock_item(&server, "/img/logo.png", "mergebase", bytes(PNG_OLD)).await;
-    mock_item(&server, "/img/logo.png", "headsha", bytes(PNG_NEW)).await;
-
-    let files = provider(&server).pr_diff(&repo(), &pr()).await.unwrap();
-    let png = files.iter().find(|f| f.path == "img/logo.png").unwrap();
-    assert_eq!(png.patch, None);
-    // Teks lain tetap dapat patch: a.rs sama (kosong), new.rs +t, gone.rs -t, moved.rs sama.
-    let patches: Vec<_> = files.iter().map(|f| f.patch.as_deref()).collect();
-    assert_eq!(
-        patches,
-        [
-            Some(""),
-            Some("@@ -0,0 +1 @@\n+t\n"),
-            Some("@@ -1 +0,0 @@\n-t\n"),
-            Some(""),
-            None
-        ]
-    );
+    // Not UTF-8: binary, no patch.
+    assert_eq!(files[4].patch, None);
 }
 
 #[tokio::test]
@@ -930,6 +898,8 @@ async fn rename_entries_and_submodules() {
                 { "changeType": "delete, sourceRename", "item": { "path": "/old.txt" } },
                 // "add, rename" = Renamed (bukan Added), isi lama dari path lama.
                 { "changeType": "add, rename", "item": { "path": "/new.txt" }, "originalPath": "/old.txt" },
+                // A pure rename has an empty patch, not a missing one (which means binary).
+                { "changeType": "rename", "item": { "path": "/moved.txt" }, "originalPath": "/same.txt" },
                 // Submodule: dilewati.
                 { "changeType": "edit", "item": { "path": "/vendor/lib", "gitObjectType": "commit" } },
             ],
@@ -938,12 +908,14 @@ async fn rename_entries_and_submodules() {
         .await;
     mock_item(&server, "/old.txt", "aaa", text("1\n2\n")).await;
     mock_item(&server, "/new.txt", "bbb", text("1\n3\n")).await;
+    mock_item(&server, "/same.txt", "aaa", text("t\n")).await;
+    mock_item(&server, "/moved.txt", "bbb", text("t\n")).await;
 
     let files = provider(&server)
         .diff_between(&repo(), "aaa", "bbb")
         .await
         .unwrap();
-    assert_eq!(files.len(), 1);
+    assert_eq!(files.len(), 2);
     assert_eq!(files[0].path, "new.txt");
     assert_eq!(files[0].status, FileStatus::Renamed);
     assert_eq!(files[0].old_path.as_deref(), Some("old.txt"));
@@ -951,6 +923,8 @@ async fn rename_entries_and_submodules() {
         files[0].patch.as_deref(),
         Some("@@ -1,2 +1,2 @@\n 1\n-2\n+3\n")
     );
+    assert_eq!(files[1].path, "moved.txt");
+    assert_eq!(files[1].patch.as_deref(), Some(""));
 }
 
 #[test]

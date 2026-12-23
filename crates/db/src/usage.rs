@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -47,18 +47,6 @@ pub async fn insert(pool: &PgPool, new: NewUsage<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Satu hari kalender UTC; hari tanpa panggilan berisi nol.
-#[derive(Debug, Serialize, FromRow)]
-pub struct DailyUsage {
-    pub date: NaiveDate,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-    pub cache_read_tokens: i64,
-    pub cache_write_tokens: i64,
-    pub calls: i64,
-    pub failed_calls: i64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BreakdownBy {
@@ -66,18 +54,6 @@ pub enum BreakdownBy {
     Provider,
     Key,
     Model,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct UsageBreakdown {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<Uuid>,
-    pub label: String,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-    pub cache_read_tokens: i64,
-    pub cache_write_tokens: i64,
-    pub calls: i64,
 }
 
 #[derive(Debug, FromRow)]
@@ -109,28 +85,6 @@ pub struct BreakdownModelUsage {
 const IN_RANGE: &str = "u.created_at >= ($1::date)::timestamp AT TIME ZONE 'UTC' \
                         AND u.created_at < (($2::date + 1))::timestamp AT TIME ZONE 'UTC'";
 
-/// Satu baris per hari dari `from` sampai `to` (inklusif), hari kosong diisi nol.
-pub async fn daily(pool: &PgPool, from: NaiveDate, to: NaiveDate) -> Result<Vec<DailyUsage>> {
-    sqlx::query_as(
-        "SELECT d::date AS date, \
-                COALESCE(SUM(u.input_tokens), 0)::bigint AS input_tokens, \
-                COALESCE(SUM(u.output_tokens), 0)::bigint AS output_tokens, \
-                COALESCE(SUM(u.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
-                COALESCE(SUM(u.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
-                COUNT(u.id) AS calls, \
-                COUNT(u.id) FILTER (WHERE NOT u.success) AS failed_calls \
-         FROM generate_series($1::timestamp, $2::timestamp, interval '1 day') AS d \
-         LEFT JOIN llm_usage u \
-           ON u.created_at >= d AT TIME ZONE 'UTC' \
-          AND u.created_at < (d + interval '1 day') AT TIME ZONE 'UTC' \
-         GROUP BY d ORDER BY d",
-    )
-    .bind(from)
-    .bind(to)
-    .fetch_all(pool)
-    .await
-}
-
 fn breakdown_parts(by: BreakdownBy) -> (&'static str, String, &'static str) {
     // Potongan SQL ini tetap (dari enum), bukan input pengguna.
     match by {
@@ -156,32 +110,7 @@ fn breakdown_parts(by: BreakdownBy) -> (&'static str, String, &'static str) {
     }
 }
 
-/// Total per repo/provider/key/model, token terbanyak dulu. Baris yang FK-nya sudah dihapus
-/// (di-NULL-kan) dilabeli "(deleted)".
-pub async fn breakdown(
-    pool: &PgPool,
-    by: BreakdownBy,
-    from: NaiveDate,
-    to: NaiveDate,
-) -> Result<Vec<UsageBreakdown>> {
-    let (id, label, join) = breakdown_parts(by);
-    sqlx::query_as(&format!(
-        "SELECT {id} AS id, {label} AS label, \
-                COALESCE(SUM(u.input_tokens), 0)::bigint AS input_tokens, \
-                COALESCE(SUM(u.output_tokens), 0)::bigint AS output_tokens, \
-                COALESCE(SUM(u.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
-                COALESCE(SUM(u.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
-                COUNT(*) AS calls \
-         FROM llm_usage u {join} WHERE {IN_RANGE} \
-         GROUP BY 1, 2 \
-         ORDER BY SUM(u.input_tokens + u.output_tokens) DESC, 2"
-    ))
-    .bind(from)
-    .bind(to)
-    .fetch_all(pool)
-    .await
-}
-
+/// One row per day and model with calls from `from` to `to` (inclusive); days without calls have no row.
 pub async fn daily_by_model(
     pool: &PgPool,
     from: NaiveDate,
@@ -206,6 +135,8 @@ pub async fn daily_by_model(
     .await
 }
 
+/// Totals per repo/provider/key/model and model, most tokens first. Rows whose FK was deleted
+/// (set to NULL) are labelled "(deleted)".
 pub async fn breakdown_by_model(
     pool: &PgPool,
     by: BreakdownBy,

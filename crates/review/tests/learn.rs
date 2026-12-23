@@ -708,7 +708,7 @@ async fn learn_pr_invalid_answer_records_failed(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn human_resolved_fixed_without_fix_sha_does_not_auto_activate(pool: PgPool) {
+async fn human_resolved_fixed_without_fix_sha_is_not_learned(pool: PgPool) {
     let adus_thread = PrThread {
         id: Some("adus-human".into()),
         resolved: true,

@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn brief_key_changes_with_input_and_version() {
+    fn brief_key_is_a_sha256_hex_that_changes_with_the_input() {
         let key = brief_key("Refunds within 7 days.");
         assert_eq!(key, brief_key("Refunds within 7 days."));
         assert_ne!(key, brief_key("Refunds within 8 days."));

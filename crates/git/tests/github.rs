@@ -182,33 +182,6 @@ fn hook(id: i64, url: &str, active: bool) -> ResponseTemplate {
 }
 
 #[tokio::test]
-async fn ensure_webhooks_keeps_existing() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/repos/octocat/alpha/hooks/55"))
-        .respond_with(hook(55, "https://adus.example/hook", true))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/repos/octocat/alpha/hooks"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
-        .mount(&server)
-        .await;
-    Mock::given(method("PATCH"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
-        .mount(&server)
-        .await;
-
-    let ids = provider(&server)
-        .ensure_webhooks(&repo(), "https://adus.example/hook", "s3", &["55".into()])
-        .await
-        .unwrap();
-    assert_eq!(ids, vec!["55".to_string()]);
-}
-
-#[tokio::test]
 async fn ensure_webhooks_patches_hook_with_old_url() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

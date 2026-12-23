@@ -179,14 +179,22 @@ async fn lock_exists(prefix: &str, repository_id: Uuid, pr_number: i64) -> bool 
 }
 
 #[tokio::test]
-async fn retryable_error_requeued_with_backoff() {
-    // (attempt sekarang, attempt berikutnya, backoff dalam detik)
-    for (attempt, next_attempt, backoff_secs) in [(1, 2, 10.0), (4, 5, 80.0)] {
+async fn retryable_error_requeued_with_backoff_or_longer_retry_after() {
+    let ten_minutes = Some(Duration::from_secs(600));
+    // (attempt sekarang, attempt berikutnya, Retry-After provider, jeda dalam detik)
+    for (attempt, next_attempt, retry_after, backoff_secs) in [
+        (1, 2, None, 10.0),
+        (4, 5, None, 80.0),
+        (1, 2, ten_minutes, 600.0),
+    ] {
         let (queue, prefix) = new_queue().await;
         let repository_id = Uuid::new_v4();
         let delivery = deliver(&queue, &review_job(repository_id, 1), attempt).await;
         let runner = FakeRunner::new(
-            Err(EngineError::Retryable("git provider: 502".into(), None)),
+            Err(EngineError::Retryable(
+                "git provider: 502".into(),
+                retry_after,
+            )),
             Duration::ZERO,
         );
 
@@ -280,30 +288,6 @@ async fn fifth_failure_goes_to_dead_letter_and_marks_review_failed(pool: PgPool)
     let error = rows[0].1.as_deref().unwrap();
     assert!(error.starts_with("git provider:"), "{error}");
     assert!(error.ends_with("(gave up after 5 attempts)"), "{error}");
-    cleanup(&prefix).await;
-}
-
-#[tokio::test]
-async fn rate_limit_retry_uses_retry_after_when_longer() {
-    let (queue, prefix) = new_queue().await;
-    let delivery = deliver(&queue, &review_job(Uuid::new_v4(), 1), 1).await;
-    let runner = FakeRunner::new(
-        Err(EngineError::Retryable(
-            "LLM: all keys failed".into(),
-            Some(Duration::from_secs(600)),
-        )),
-        Duration::ZERO,
-    );
-
-    handle_delivery(&queue, runner.clone(), delivery, JOB_TIMEOUT)
-        .await
-        .unwrap();
-
-    let retries = delayed(&prefix).await;
-    assert_eq!(retries.len(), 1);
-    let (attempt, due_in) = retries[0];
-    assert_eq!(attempt, 2);
-    assert!((599.0..=600.5).contains(&due_in), "due in {due_in}s");
     cleanup(&prefix).await;
 }
 
@@ -463,31 +447,6 @@ async fn job_timeout_is_retryable() {
     assert_eq!(retries.len(), 1);
     assert_eq!(retries[0].0, 2);
     assert!(!lock_exists(&prefix, repository_id, 1).await);
-    cleanup(&prefix).await;
-}
-
-#[tokio::test]
-async fn heartbeat_visible_then_expires() {
-    let (queue, prefix) = new_queue().await;
-
-    queue.heartbeat("worker-a").await.unwrap();
-    queue.heartbeat("worker-b").await.unwrap();
-
-    let mut live = queue.live_workers().await.unwrap();
-    live.sort();
-    assert_eq!(live, vec!["worker-a".to_string(), "worker-b".to_string()]);
-    let key = format!("{prefix}:worker:worker-a:hb");
-    let mut conn = raw_connection().await;
-    let ttl: i64 = conn.ttl(&key).await.unwrap();
-    assert!((1..=30).contains(&ttl), "ttl {ttl}");
-
-    // Mempercepat kedaluwarsa (EX 30 terlalu lama untuk test).
-    let _: () = conn.pexpire(&key, 1).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(
-        queue.live_workers().await.unwrap(),
-        vec!["worker-b".to_string()]
-    );
     cleanup(&prefix).await;
 }
 

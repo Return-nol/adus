@@ -297,6 +297,7 @@ async fn replacing_key_restores_status_and_validates(pool: PgPool) {
     assert_eq!(fixed.body["status"], "ok");
     assert_eq!(fixed.body["cooldown_until"], Value::Null);
     assert_eq!(fixed.body["key_last4"], "9999");
+    assert_eq!(fixed.body["label"], "x");
 
     let off = call(&app, "PATCH", &uri, &json!({ "enabled": false }), &admin).await;
     assert_eq!(off.body["enabled"], false);

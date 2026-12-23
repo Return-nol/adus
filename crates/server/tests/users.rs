@@ -69,13 +69,13 @@ async fn admin_creates_user(pool: PgPool) {
     let admin = setup_admin(&app).await;
     let body = json!({
         "email": " new@example.com ", "password": PASSWORD,
-        "role": "user", "github_login": " octo "
+        "role": "user", "github_login": " Octo "
     });
     let reply = send(&app, post_json("/api/v1/users", &body, Some(&admin))).await;
     assert_eq!(reply.status, StatusCode::CREATED);
     assert_eq!(reply.body["email"], "new@example.com");
     assert_eq!(reply.body["role"], "user");
-    assert_eq!(reply.body["github_login"], "octo");
+    assert_eq!(reply.body["github_login"], "Octo");
     assert!(reply.body.get("password_hash").is_none());
 
     // User baru bisa login; email yang sama (beda huruf) ditolak.
@@ -236,9 +236,10 @@ async fn change_own_password_requires_current(pool: PgPool) {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     let reply = login(&app, "u@example.com", "brand new pass").await;
     assert_eq!(reply.status, StatusCode::OK);
-    // Sesi saat ini tetap hidup, sesi lain dicabut.
+    // Sesi saat ini tetap hidup, sesi lain dicabut; sesi user lain tidak tersentuh.
     assert_eq!(status_of_me(&app, &user).await, StatusCode::OK);
     assert_eq!(status_of_me(&app, &other).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status_of_me(&app, &admin).await, StatusCode::OK);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

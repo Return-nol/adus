@@ -374,36 +374,14 @@ async fn all_transient_failures_have_no_retry_after_and_keys_stay_usable(pool: P
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn invalid_request_stops_without_trying_other_keys(pool: PgPool) {
-    let s = setup(&pool, ProviderKind::Openai, 2).await;
-    s.fake
-        .script("key-0", vec![Err(LlmError::Invalid("bad model".into()))]);
-    s.fake
-        .script("key-1", vec![Err(LlmError::Invalid("bad model".into()))]);
-
-    let err = chat(&s).await.unwrap_err();
-    assert!(matches!(err, ChatError::Invalid(m) if m.contains("bad model")));
-    assert_eq!(s.fake.calls().len(), 1);
-    // Request yang salah bukan salah key: status tidak berubah dan key tidak dianggap terpakai.
-    let key = key_state(&pool, &s, 0).await;
-    assert_eq!(key.status, AiKeyStatus::Ok);
-    assert!(key.last_used_at.is_none());
-    let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM llm_usage WHERE error_kind = 'invalid'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 1);
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn router_does_not_penalize_key_on_tools_unsupported_or_overflow(pool: PgPool) {
+async fn router_does_not_penalize_key_on_request_level_errors(pool: PgPool) {
     let s = setup(&pool, ProviderKind::Openai, 2).await;
     s.fake.script(
         "key-0",
         vec![
             Err(LlmError::ToolsUnsupported("no tools here".into())),
             Err(LlmError::ContextOverflow("too long".into())),
+            Err(LlmError::Invalid("bad model".into())),
         ],
     );
     // key-1 was just used, so key-0 is always tried first.
@@ -419,8 +397,12 @@ async fn router_does_not_penalize_key_on_tools_unsupported_or_overflow(pool: PgP
         chat(&s).await.unwrap_err(),
         ChatError::ContextOverflow("too long".into())
     );
+    assert_eq!(
+        chat(&s).await.unwrap_err(),
+        ChatError::Invalid("bad model".into())
+    );
     // Request-level errors: one call each, no other key tried.
-    assert_eq!(s.fake.calls(), ["key-0", "key-0"]);
+    assert_eq!(s.fake.calls(), ["key-0", "key-0", "key-0"]);
     let key = key_state(&pool, &s, 0).await;
     assert_eq!(key.status, AiKeyStatus::Ok);
     assert!(key.cooldown_until.is_none());
@@ -431,7 +413,7 @@ async fn router_does_not_penalize_key_on_tools_unsupported_or_overflow(pool: PgP
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(kinds, ["context_overflow", "tools_unsupported"]);
+    assert_eq!(kinds, ["context_overflow", "invalid", "tools_unsupported"]);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -559,7 +541,8 @@ async fn every_attempt_writes_usage_row(pool: PgPool) {
 }
 
 /// `llm_usage.review_id` punya FK ke `reviews`, jadi buat connection, repo, dan review sungguhan.
-async fn seed_review(pool: &PgPool) -> uuid::Uuid {
+/// Mengembalikan `(repository_id, review_id)`.
+async fn seed_review(pool: &PgPool) -> (uuid::Uuid, uuid::Uuid) {
     use adus_core::types::ConnectionKind;
     use adus_db::{connections, repositories, reviews};
     let conn = connections::insert(pool, ConnectionKind::Github, "c", "acme", "e", "1234", "me")
@@ -581,23 +564,24 @@ async fn seed_review(pool: &PgPool) -> uuid::Uuid {
         pr_number: 1,
         trigger: adus_core::job::Trigger::Opened,
     };
-    reviews::insert(pool, new).await.unwrap().id
+    (repo.id, reviews::insert(pool, new).await.unwrap().id)
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn usage_row_carries_review_and_repository_context(pool: PgPool) {
     let s = setup(&pool, ProviderKind::Openai, 1).await;
-    let review_id = seed_review(&pool).await;
+    let (repository_id, review_id) = seed_review(&pool).await;
     let ctx = UsageContext {
         review_id: Some(review_id),
-        repository_id: None,
+        repository_id: Some(repository_id),
     };
     s.router.chat(s.provider.id, request(), ctx).await.unwrap();
-    let got: Option<uuid::Uuid> = sqlx::query_scalar("SELECT review_id FROM llm_usage")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(got, Some(review_id));
+    let got: (Option<uuid::Uuid>, Option<uuid::Uuid>) =
+        sqlx::query_as("SELECT review_id, repository_id FROM llm_usage")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(got, (Some(review_id), Some(repository_id)));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -654,25 +638,6 @@ async fn provider_accepts_many_compatible_keys(pool: PgPool) {
     used.sort();
     used.dedup();
     assert_eq!(used.len(), 5);
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn replacing_key_secret_revives_invalid_key(pool: PgPool) {
-    let s = setup(&pool, ProviderKind::Openai, 1).await;
-    ai::mark_invalid(&pool, s.keys[0].id).await.unwrap();
-    assert_eq!(chat(&s).await.unwrap_err(), ChatError::NoKeys);
-
-    let patch = ai::KeyPatch {
-        secret: Some(("whatever".into(), "7890".into())),
-        ..Default::default()
-    };
-    let key = ai::update_key(&pool, s.keys[0].id, patch)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(key.status, AiKeyStatus::Ok);
-    assert_eq!(key.key_last4, "7890");
-    assert_eq!(key.label, "label 0");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

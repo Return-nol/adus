@@ -349,6 +349,10 @@ async fn reply_cap_or_zero_setting_skips_llm(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn unknown_thread_is_ignored(pool: PgPool) {
     let (s, chat) = setup(&pool).await;
+    // A registered author, so only the missing mention keeps Adus silent.
+    users::insert(&pool, "octo@example.test", "x", Role::User, Some("octocat"))
+        .await
+        .unwrap();
 
     reply_to(&s, "t9", "c1").await;
 

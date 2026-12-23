@@ -181,7 +181,9 @@ async fn openai_sends_max_completion_tokens_only() {
         ok(json!({"choices": [{"message": {"content": "x"}}]})),
     )
     .await;
-    chat(ProviderKind::Openai, &server).await.unwrap();
+    let got = chat(ProviderKind::Openai, &server).await.unwrap();
+    // No `usage` in the response counts as zero tokens.
+    assert_eq!((got.input_tokens, got.output_tokens), (0, 0));
     let body = sent_body(&server).await;
     assert_eq!(body["max_completion_tokens"], 321);
     assert!(body.get("max_tokens").is_none());
@@ -200,17 +202,6 @@ async fn compatible_sends_max_tokens_only() {
     let body = sent_body(&server).await;
     assert_eq!(body["max_tokens"], 321);
     assert!(body.get("max_completion_tokens").is_none());
-}
-
-#[tokio::test]
-async fn openai_missing_usage_is_zero() {
-    let server = serve(
-        OPENAI_PATH,
-        ok(json!({"choices": [{"message": {"content": "x"}}]})),
-    )
-    .await;
-    let got = chat(ProviderKind::Openai, &server).await.unwrap();
-    assert_eq!((got.input_tokens, got.output_tokens), (0, 0));
 }
 
 #[tokio::test]

@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn override_version_mismatch_fails() {
+    fn check_version_requires_the_exact_version() {
         assert_eq!(check_version("1.6.7\n", "1.6.7"), Ok(()));
         assert_eq!(
             check_version("1.6.6", "1.6.7"),

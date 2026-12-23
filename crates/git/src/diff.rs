@@ -139,7 +139,6 @@ pub fn right_line_end_offset(patch: &str, target_line: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize_path;
 
     #[test]
     fn commentable_lines_counts_right_side() {
@@ -191,13 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn unified_patch_roundtrip() {
-        let p = unified_patch("a\nb\n", "a\nB\n");
-        assert!(p.starts_with("@@"));
-        assert_eq!(commentable_lines(&p), BTreeSet::from([2]));
-    }
-
-    #[test]
     fn unified_patch_without_trailing_newline() {
         let p = unified_patch("a\nb", "a\nB");
         assert_eq!(commentable_lines(&p), BTreeSet::from([2]));
@@ -207,11 +199,6 @@ mod tests {
     #[test]
     fn unified_patch_identical_is_empty() {
         assert_eq!(unified_patch("a\n", "a\n"), "");
-    }
-
-    #[test]
-    fn normalize_strips_leading_slash() {
-        assert_eq!(normalize_path("/src/a.rs"), "src/a.rs");
     }
 
     #[test]

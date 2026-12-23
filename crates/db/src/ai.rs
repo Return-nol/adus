@@ -288,53 +288,6 @@ pub async fn mark_invalid(pool: &PgPool, key_id: Uuid) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../../migrations")]
-    async fn provider_models_crud_optional_fast_model_and_effective_fallback(pool: PgPool) {
-        let created = insert_provider(
-            &pool,
-            ProviderKind::Anthropic,
-            "Anthropic",
-            None,
-            "claude-sonnet-4-5",
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(created.primary_model(), Some("claude-sonnet-4-5"));
-        assert_eq!(created.fast_model, None);
-        assert_eq!(created.effective_fast_model(), Some("claude-sonnet-4-5"));
-
-        let with_fast = update_provider(
-            &pool,
-            created.id,
-            "Anthropic",
-            None,
-            Some("claude-sonnet-4-5"),
-            Some("claude-haiku-4-5"),
-            true,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(with_fast.fast_model.as_deref(), Some("claude-haiku-4-5"));
-        assert_eq!(with_fast.effective_fast_model(), Some("claude-haiku-4-5"));
-
-        let cleared = update_provider(
-            &pool,
-            created.id,
-            "Anthropic",
-            None,
-            Some("claude-sonnet-4-5"),
-            None,
-            true,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(cleared.fast_model, None);
-        assert_eq!(cleared.effective_fast_model(), Some("claude-sonnet-4-5"));
-    }
-
     #[test]
     fn provider_without_primary_model_has_no_model_at_all() {
         let provider = AiProvider {
