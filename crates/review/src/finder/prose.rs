@@ -12,16 +12,12 @@ use crate::text::wrap;
 
 /// Shortest review log or reply text that may hold findings written as prose.
 const PROSE_MIN_CHARS: usize = 80;
-
 /// Signal groups (defect words, action words, file/line references) prose must match.
 const PROSE_MIN_SIGNAL_GROUPS: usize = 2;
-
 /// Output cap of the prose recovery call.
 const PROSE_RECOVERY_MAX_TOKENS: u32 = 2_048;
-
 /// Prose recovery runs on the fast model at this effort (spec §2).
 const PROSE_RECOVERY_EFFORT: ReasoningEffort = ReasoningEffort::Medium;
-
 /// Word stems that name a defect.
 const DEFECT_STEMS: &[&str] = &[
     "bug",
@@ -50,7 +46,6 @@ const ACTION_WORDS: &[&str] = &[
 ];
 
 const PROSE_RECOVERY_SYSTEM: &str = "You turn a code reviewer's free-text notes into structured findings. You do not review code yourself, and you never add a defect the notes do not state.";
-
 const PROSE_RECOVERY_TASK: &str = "The notes in <reviewer_notes> describe defects in prose instead of submitting them. Extract every concrete defect the notes report as real; leave out suspicions they rule out or call safe. Answer with only a JSON array. Each element is an object with `file` (one of the paths in <batch_files>, written exactly as there), `line` (the new-file line number the notes give), `category` (\"bug\", \"security\", \"performance\" or \"repo_instruction\"), `body` (what triggers the defect, what goes wrong and where, in the notes' own terms), and optional `precedent` (the non-negative integer `[index]` from <memories> if the notes cite a matching exception or fix pattern). Skip a defect whose file is not in <batch_files> or whose line the notes do not give. Answer [] when the notes report no defect.";
 
 /// Whether `text` may describe findings in prose: at least [`PROSE_MIN_CHARS`] characters

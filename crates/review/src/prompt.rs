@@ -1,4 +1,5 @@
-//! Prompt yang dibuat Adus untuk LLM. The text posted on a PR is `comment.rs`.
+//! Prompt yang dibuat Adus untuk LLM. The text posted on a PR is `comment.rs`, except the skip
+//! reasons of the summary ([`SkipReason::summary_label`]), which sit here beside their prompt notes.
 
 use std::collections::{HashMap, HashSet};
 

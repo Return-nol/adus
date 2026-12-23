@@ -16,24 +16,16 @@ use super::{
 use crate::workspace::{RepoPath, RepoWorkspace, is_secret_path};
 
 const GREP_MAX_GROUPS: usize = 40;
-
 const GREP_MAX_CHARS: usize = 8_000;
-
 const GREP_CONTEXT_LINES: usize = 2;
-
 const GREP_MAX_FILES: usize = 20_000;
-
 const REGEX_SIZE_LIMIT: usize = 10 * 1024 * 1024;
-
 const LIST_MAX_ENTRIES: usize = 150;
-
 const LIST_MAX_CHARS: usize = 4_000;
-
 /// Wall-clock budget of one `grep` or `find_files` call. The 10 MB regex size limit bounds
 /// memory, not time: a large pattern can push the regex engine to its slow O(pattern × text)
 /// path, so the walk and the line loop stop when this runs out.
 pub(super) const SEARCH_TIME_BUDGET: Duration = Duration::from_secs(10);
-
 /// `grep` matches only this many leading bytes of a line, bounding the cost of the one regex
 /// call a deadline check cannot interrupt.
 pub(super) const GREP_LINE_WINDOW: usize = 64 * 1024;

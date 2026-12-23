@@ -8,7 +8,7 @@
 
 **Spec:** none. This is a behaviour-preserving refactor, so `docs/SPEC.md` stays the binding description of behaviour. If the code and SPEC disagree, keep the code as it is and report it.
 
-**Status:** in progress. Baseline at `4645cc9`: clippy clean, `cargo test --workspace -j 2` all passing, no flaky tests seen.
+**Status:** done, except the live review in 6.4, which waits for the user. Baseline at `4645cc9`: clippy clean, `cargo test --workspace -j 2` all passing, no flaky tests seen. Final gate: clippy clean, 859 tests passing (one new).
 
 ## How to run it
 
@@ -132,7 +132,7 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 4.1 `finder/prose.rs`: `looks_like_findings`, `has_file_line_reference`, `recover_prose_findings` and their constants.
 - [x] 4.2 `finder/outcome.rs`: `collect_candidates`, `all_failed`, `generalist_retry`, `push_once`, `count_by_origin`, `finder_steps_and_refusals`, `FinderStats`.
 - [x] 4.3 Extract the second pass from `run_task` into `synthesis_rescue`. Use one helper for "full tools and Generalist or Bug", now written in both `run_task` and `run_one`.
-- [x] 4.4 `tools.rs`: move tool definitions to `tools/defs.rs`, call parsing to `tools/call.rs`, and grep, list, find and walking to `tools/search.rs`. `Toolbox`, the cache and file reading stay.
+- [x] 4.4 `tools.rs`: move tool definitions to `tools/defs.rs`, call parsing to `tools/call.rs`, and grep, list, find and walking to `tools/search.rs`. `Toolbox`, the cache and file reading stay, and so do the tests: they run every tool through `Toolbox`.
 - [x] 4.5 `comment.rs`: posted-comment formatting from `prompt.rs` (the comment envelope, `apply_precedent`, `format_inline`, `format_summary`). Put `severity_name` beside its inverse `parse_severity`.
 - [x] Verify: `cargo test -p adus-review -j 2`, clippy, string list identical.
 
@@ -143,15 +143,15 @@ Line numbers are from commit `4645cc9` and drift as steps land; search by name.
 - [x] 5.3 One finding-snippet reader for `verifier` and `enrich`. Redaction stays in the caller: `enrich` redacts, the Verifier deliberately sees raw text.
 - [x] 5.4 `tools.rs`: one "tool failed unexpectedly" output (three copies), and reuse `ToolCache::redact`.
 - [x] 5.5 Comments: the `verify_workspace_parent` doc sits on `is_private_dir` (`workspace.rs`), `dedup.rs` says "Last pass", and the `tools.rs` header lists four of seven tools.
-- [ ] Verify: `cargo test -p adus-review -j 2`, clippy, string list explained.
+- [x] Verify: `cargo test -p adus-review -j 2`, clippy, string list explained.
 
 ### Phase 6: Docs and final check
 
 - [x] 6.1 Sync `docs/SPEC.md` and `docs/ARCHITECTURE.md` (module names and paths only; behaviour is unchanged). Update the layout list and the `agent::chat_single_turn` rule in `AGENTS.md`.
 - [x] 6.2 `docs/superpowers/backlog.md`: close the items this resolves (split `tools.rs`; move Finder collection out of `engine.rs`) and add the push-validation bug below unless it is already fixed.
-- [ ] 6.3 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -j 2`.
+- [x] 6.3 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -j 2`.
 - [ ] 6.4 One live `serve --trace` review (see "Debugging Reviews" in `AGENTS.md`); check the stage log line and the posted comments. Needs the user's setup, so ask first.
-- [ ] 6.5 Final fresh review of the whole branch, then set the Status line above to done.
+- [x] 6.5 Final fresh review of the whole branch, then set the Status line above to done.
 
 ## Leave alone
 

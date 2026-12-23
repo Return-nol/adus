@@ -19,7 +19,7 @@ use crate::prompt::{DiffBatch, SkipReason};
 pub(crate) struct FinderStats {
     /// The Finder re-ran diff-only because the primary model rejected tool calling.
     pub tools_unsupported: bool,
-    /// [`TokenBudget::wrap_ups`] read when the Finder finished.
+    /// [`crate::budget::TokenBudget::wrap_ups`] read when the Finder finished.
     pub wrap_ups: usize,
     /// Batches never started because the token budget was exhausted.
     pub budget_skipped_batches: usize,

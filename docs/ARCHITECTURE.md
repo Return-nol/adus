@@ -93,7 +93,7 @@ crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utiliti
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
 crates/plugins  Optional admin-toggled plugins (codegraph): PluginId catalog, PluginStatus, PluginRegistry, pinned release + verified installer, codegraph CLI runner, CodeIndexBackend (no dependency on other workspace crates)
-crates/review   Review & learning engine: workspace, tools (+ tools/), redact, repo_instructions, llm, agent, coverage, specialists, finding, finder (+ finder/), rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, text, comment, error, trace, command, threads (+ threads/), learn, code_index, engine (+ engine/)
+crates/review   Review & learning engine: workspace, tools (+ tools/), redact, repo_instructions, llm, agent, coverage, specialists, finding, finder (+ finder/), rules_judge, rules_evidence, requirements, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, text, comment, error, trace, command, threads (+ threads/), learn, code_index, engine (+ engine/)
 crates/server   Axum router, AppState, ApiError/ApiJson/ApiPath/ApiQuery, cookie auth & RBAC, webhooks, doctor, embedded SPA
 crates/adus     CLI binary (serve, gen-secret, check-config, doctor, healthcheck, rereview), worker loop & scheduler, plugin startup reconcile, non-dumpable process
 web/            SvelteKit static SPA + shadcn-svelte (built to web/build and embedded into crates/server)
