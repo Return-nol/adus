@@ -3,17 +3,16 @@
 
 use adus_core::job::{CommentAuthor, Job, Trigger};
 use adus_core::types::{ConnectionKind, ReviewMode, is_adus_comment};
-use adus_db::connections::Connection;
 use adus_db::memories::{self, MemoryKind, MemorySource, MemoryStatus, NewMemory};
 use adus_db::repositories;
 use adus_db::rules::KnowledgeScope;
 use adus_db::users::{self, User};
-use adus_git::GitError;
 use adus_queue::Queue;
 use sqlx::PgPool;
 
-use crate::engine::{Engine, EngineError, db_error};
-use crate::prompt::{REPLY_LABEL, adus_body};
+use crate::comment::{REPLY_LABEL, adus_body};
+use crate::engine::Engine;
+use crate::error::{EngineError, db_error};
 
 const MENTION: &str = "@adudu";
 /// Batas panjang isi `remember`, dalam karakter.
@@ -226,18 +225,6 @@ impl Engine {
             return Ok(());
         }
         Err(err)
-    }
-
-    /// Token ditolak → connection `invalid` dan fatal; rate limit / HTTP → boleh diulang.
-    pub(crate) async fn reply_error(&self, conn: &Connection, err: GitError) -> EngineError {
-        let message = format!("posting the reply failed: {err}");
-        match err {
-            GitError::Unauthorized => self.unauthorized(conn).await,
-            GitError::RateLimited | GitError::Http(_) | GitError::Status(_) => {
-                EngineError::Retryable(message, None)
-            }
-            GitError::NotFound | GitError::Decode(_) => EngineError::Fatal(message),
-        }
     }
 }
 

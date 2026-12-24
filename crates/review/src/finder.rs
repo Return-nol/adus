@@ -9,8 +9,14 @@
 //! prose recovery call on the fast model. With the repository tools, `Generalist` and `Bug`
 //! then run a second pass, the synthesis rescue, when enough budget and time are left: it
 //! looks for defects the first pass missed, and its new findings are merged in.
+//!
+//! `finder/prose.rs` spots and recovers prose findings; `finder/outcome.rs` turns the finished tasks
+//! into candidates, skipped files or a failed review.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+mod outcome;
+mod prose;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -20,30 +26,27 @@ use adus_db::memories::Memory;
 use adus_git::{FileDiff, PullRequest};
 use adus_llm::ReasoningEffort;
 use adus_llm::ToolDef;
-use adus_llm::router::ChatError;
 use futures::{StreamExt, future, stream};
 use serde_json::Value;
 use tokio::time::Instant;
 use tracing::Instrument;
 
-use crate::agent::{
-    AgentConfig, AgentError, AgentOutcome, AgentTools, LlmContext, SubmitSpec, run_react_loop,
-};
+pub(crate) use self::outcome::{FinderStats, collect_candidates, count_by_origin};
+use self::prose::{looks_like_findings, recover_prose_findings};
+use crate::agent::{AgentConfig, AgentError, AgentOutcome, AgentTools, SubmitSpec, run_react_loop};
 use crate::budget::TokenBudget;
 use crate::coverage::CoverageLedger;
-use crate::engine::{EngineError, chat_error, is_retryable, timed_out};
+use crate::finding::{CommentableRange, FinderPass, Suggestion};
+use crate::llm::LlmContext;
 use crate::parse::{
-    CommentableRange, Suggestion, dedup_exact, keep_valid_batch, parse_dismissed, parse_review_log,
-    parse_submit_findings, parse_suggestions, submit_findings_tool_def, validate_batch_anchors,
+    parse_dismissed, parse_review_log, parse_submit_findings, parse_suggestions,
+    submit_findings_tool_def, validate_batch_anchors,
 };
-use crate::prompt::{
-    DiffBatch, SkipReason, build_finder_system_prompt, build_finder_user_prompt, or_none,
-    truncate_with_marker, wrap,
-};
+use crate::prompt::{DiffBatch, build_finder_system_prompt, build_finder_user_prompt};
 use crate::redact::redact_secrets;
 use crate::specialists::{SpecialistKind, active_specialists};
+use crate::text::{or_none, truncate_with_marker, wrap};
 use crate::tools::Toolbox;
-use crate::verifier::CandidateFinding;
 
 /// Diff batches reviewed at the same time (SPEC.md §8.4).
 const BATCH_CONCURRENCY: usize = 2;
@@ -70,45 +73,8 @@ const FINDING_EXCERPT_CHARS: usize = 200;
 /// Characters of the normalized body that, with file and line, identify a finding when the
 /// passes are merged.
 const MERGE_BODY_PREFIX_CHARS: usize = 80;
-/// Shortest review log or reply text that may hold findings written as prose.
-const PROSE_MIN_CHARS: usize = 80;
-/// Signal groups (defect words, action words, file/line references) prose must match.
-const PROSE_MIN_SIGNAL_GROUPS: usize = 2;
-/// Output cap of the prose recovery call.
-const PROSE_RECOVERY_MAX_TOKENS: u32 = 2_048;
-/// Prose recovery runs on the fast model at this effort (spec §2).
-const PROSE_RECOVERY_EFFORT: ReasoningEffort = ReasoningEffort::Medium;
-/// Word stems that name a defect.
-const DEFECT_STEMS: &[&str] = &[
-    "bug",
-    "crash",
-    "panic",
-    "error",
-    "fail",
-    "broken",
-    "wrong",
-    "incorrect",
-    "leak",
-    "race",
-    "overflow",
-    "deadlock",
-    "vulnerab",
-    "inject",
-    "unsafe",
-    "null",
-    "missing",
-    "regress",
-];
-/// Words that ask for a change.
-const ACTION_WORDS: &[&str] = &[
-    "should", "must", "fix", "instead", "replace", "ensure", "avoid", "guard", "handle", "validate",
-];
 
 const SYNTHESIS_TASK: &str = "Second look. You already reviewed this change once: <already_inspected_files> lists the files you opened, <recent_investigation> your latest tool calls, and <current_findings> what you reported. Look again for concrete defects that review missed: error and failure paths, what callers pass in and expect back, edge cases and boundary values, and branches the change reaches that you did not follow. Open whatever code you need with the tools. Do not report a finding from <current_findings> again, reworded or moved to another line. Call submit_findings with only the new findings, or with an empty findings array when you find none.";
-
-const PROSE_RECOVERY_SYSTEM: &str = "You turn a code reviewer's free-text notes into structured findings. You do not review code yourself, and you never add a defect the notes do not state.";
-
-const PROSE_RECOVERY_TASK: &str = "The notes in <reviewer_notes> describe defects in prose instead of submitting them. Extract every concrete defect the notes report as real; leave out suspicions they rule out or call safe. Answer with only a JSON array. Each element is an object with `file` (one of the paths in <batch_files>, written exactly as there), `line` (the new-file line number the notes give), `category` (\"bug\", \"security\", \"performance\" or \"repo_instruction\"), `body` (what triggers the defect, what goes wrong and where, in the notes' own terms), and optional `precedent` (the non-negative integer `[index]` from <memories> if the notes cite a matching exception or fix pattern). Skip a defect whose file is not in <batch_files> or whose line the notes do not give. Answer [] when the notes report no defect.";
 
 /// LLM calls one Finder agent may make on a batch of `files` files.
 fn finder_max_steps(files: usize) -> usize {
@@ -116,7 +82,7 @@ fn finder_max_steps(files: usize) -> usize {
 }
 
 /// Where the Finder talks to the model: both passes use `primary` at `effort`; prose recovery
-/// uses `fast_model` at [`PROSE_RECOVERY_EFFORT`].
+/// uses `fast_model` at `prose::PROSE_RECOVERY_EFFORT`.
 #[derive(Clone, Copy)]
 pub(crate) struct FinderLlm<'a> {
     pub primary: LlmContext<'a>,
@@ -149,30 +115,6 @@ pub(crate) fn batch_allowed<'a>(
             Some((path, range))
         })
         .collect()
-}
-
-/// Which pass produced a finding: one of the Finder's, or the Sharded Rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FinderPass {
-    Pass1,
-    /// The second, `synthesis-rescue` pass.
-    SynthesisRescue,
-    /// Recovered from a pass's prose by the fast model.
-    ProseRecovery,
-    /// A team-rule violation the Sharded Rules verified with evidence (`rules_judge.rs`); it
-    /// skips the Verifier.
-    ShardedRules,
-}
-
-impl FinderPass {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Pass1 => "pass1",
-            Self::SynthesisRescue => "synthesis_rescue",
-            Self::ProseRecovery => "prose_recovery",
-            Self::ShardedRules => "sharded_rules",
-        }
-    }
 }
 
 /// Why a `Generalist` or `Bug` agent with the repository tools did not run Pass 2.
@@ -287,225 +229,6 @@ pub(crate) async fn run_finder(
     )
 }
 
-/// What the Finder stage leaves for the stage log and the budget warning.
-pub(crate) struct FinderStats {
-    /// The Finder re-ran diff-only because the primary model rejected tool calling.
-    pub tools_unsupported: bool,
-    /// [`TokenBudget::wrap_ups`] read when the Finder finished.
-    pub wrap_ups: usize,
-    /// Batches never started because the token budget was exhausted.
-    pub budget_skipped_batches: usize,
-    pub tasks: usize,
-    pub steps: usize,
-    pub gate_refusals: usize,
-    pub synthesis_skipped: Option<&'static str>,
-    pub synthesis_candidates: usize,
-}
-
-/// Findings per origin, as `pass1=N synthesis_rescue=N prose_recovery=N sharded_rules=N`.
-pub(crate) fn count_by_origin(candidates: &[CandidateFinding]) -> String {
-    [
-        FinderPass::Pass1,
-        FinderPass::SynthesisRescue,
-        FinderPass::ProseRecovery,
-        FinderPass::ShardedRules,
-    ]
-    .iter()
-    .map(|&pass| {
-        let count = candidates.iter().filter(|c| c.origin == pass).count();
-        format!("{}={count}", pass.label())
-    })
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-/// LLM calls and completion-gate refusals summed over the Finder tasks that finished (both
-/// passes).
-pub(crate) fn finder_steps_and_refusals(tasks: &[FinderTask]) -> (usize, usize) {
-    tasks
-        .iter()
-        .filter_map(|task| task.result.as_ref().ok())
-        .fold((0, 0), |(steps, refusals), outcome| {
-            (
-                steps + outcome.steps_used,
-                refusals + usize::from(outcome.gate_refused),
-            )
-        })
-}
-
-/// Turns Finder results into candidates for the Verifier, in (batch, specialist) order: each
-/// result is filtered to its batch's [`CommentableRange`]s (commentable lines, and hunks for a
-/// `start_line`), then exact `(file, line, title)` duplicates are merged across the whole
-/// review (see [`dedup_exact`]).
-///
-/// A failed task becomes a summary note when another agent reviewed its batch; when no agent
-/// reviewed a batch, its files are listed as skipped (reason `timed_out` when the Finder
-/// deadline cut every agent of it, `token_budget` when the batch was never started because
-/// the token budget was exhausted). When no task succeeded at all, the review fails (see
-/// [`all_failed`]); in `Generalist` mode it is also retried when every failure was retryable
-/// (see [`generalist_retry`]).
-pub(crate) fn collect_candidates(
-    tasks: Vec<FinderTask>,
-    mode: ReviewMode,
-    batches: &[DiffBatch<'_>],
-    allowed: &HashMap<String, CommentableRange>,
-    skipped: &mut Vec<(String, SkipReason)>,
-    warnings: &mut Vec<String>,
-) -> Result<(Vec<CandidateFinding>, usize), EngineError> {
-    if !tasks.is_empty() && tasks.iter().all(|task| task.result.is_err()) {
-        return Err(all_failed(tasks));
-    }
-    if mode == ReviewMode::Generalist
-        && let Some(err) = generalist_retry(&tasks)
-    {
-        return Err(err);
-    }
-    let reviewed: HashSet<usize> = tasks
-        .iter()
-        .filter(|task| task.result.is_ok())
-        .map(|task| task.batch)
-        .collect();
-    let batch_ranges: Vec<HashMap<String, &CommentableRange>> = batches
-        .iter()
-        .map(|batch| batch_allowed(batch, allowed))
-        .collect();
-
-    let mut candidates = Vec::new();
-    let mut filtered_dropped = 0usize;
-    // Batch index → skip reason, for batches no agent reviewed.
-    let mut unreviewed: BTreeMap<usize, SkipReason> = BTreeMap::new();
-    for task in tasks {
-        let label = task.kind.label();
-        let reason = match task.result {
-            Ok(outcome) => {
-                let Some(range) = batch_ranges.get(task.batch) else {
-                    continue;
-                };
-                let AgentOutcome {
-                    result,
-                    opened_files,
-                    ..
-                } = outcome;
-                let raw_count = result.len();
-                let found = result
-                    .into_iter()
-                    .map(|finding| CandidateFinding {
-                        investigated_by_finder: opened_files
-                            .contains(&normalize_path(&finding.suggestion.file)),
-                        origin: finding.origin,
-                        suggestion: finding.suggestion,
-                        specialist: task.kind,
-                    })
-                    .collect();
-                let valid = keep_valid_batch(found, range);
-                filtered_dropped += raw_count.saturating_sub(valid.len());
-                candidates.extend(valid);
-                continue;
-            }
-            Err(FinderFailure::TimedOut) => {
-                push_once(warnings, format!("{label} reviewer did not finish in time"));
-                SkipReason::TimedOut
-            }
-            // The summary's token-budget note covers it; no per-reviewer note.
-            Err(FinderFailure::TokenBudget) => SkipReason::TokenBudget,
-            Err(FinderFailure::Agent(_)) if reviewed.contains(&task.batch) => {
-                push_once(warnings, format!("{label} reviewer did not complete"));
-                continue;
-            }
-            Err(FinderFailure::Agent(AgentError::Unparseable(_))) => SkipReason::Unparseable,
-            Err(FinderFailure::Agent(_)) => SkipReason::LlmError,
-        };
-        if reviewed.contains(&task.batch) {
-            continue;
-        }
-        // Differing reasons for one batch read as a plain LLM error.
-        unreviewed
-            .entry(task.batch)
-            .and_modify(|current| {
-                if *current != reason {
-                    *current = SkipReason::LlmError;
-                }
-            })
-            .or_insert(reason);
-    }
-    for (index, reason) in unreviewed {
-        if let Some(batch) = batches.get(index) {
-            tracing::warn!(
-                batch = index,
-                reason = reason.as_str(),
-                "no finder agent reviewed a batch"
-            );
-            skipped.extend(batch.files.iter().map(|file| (file.path.clone(), reason)));
-        }
-    }
-    Ok((
-        dedup_exact(candidates, |c| &mut c.suggestion),
-        filtered_dropped,
-    ))
-}
-
-/// Generalist rule of spec decision 8: when some Finder task failed and every failure was a
-/// retryable chat error (`AllKeysFailed`, `NoKeys`, `Internal`), retry the review rather than
-/// post it with those files skipped. A deadline cut is never retryable. The retry waits for
-/// the first `AllKeysFailed`'s `retry_after`.
-fn generalist_retry(tasks: &[FinderTask]) -> Option<EngineError> {
-    let mut first_retryable: Option<&ChatError> = None;
-    let mut rate_limited: Option<&ChatError> = None;
-    for task in tasks {
-        let err = match &task.result {
-            Ok(_) => continue,
-            Err(FinderFailure::Agent(AgentError::Chat(err))) if is_retryable(err) => err,
-            Err(_) => return None,
-        };
-        first_retryable.get_or_insert(err);
-        if matches!(err, ChatError::AllKeysFailed { .. }) {
-            rate_limited.get_or_insert(err);
-        }
-    }
-    rate_limited.or(first_retryable).cloned().map(chat_error)
-}
-
-/// The error when no Finder task succeeded. Retryable only when every failure was a
-/// retryable chat error (`AllKeysFailed`, `NoKeys`, `Internal`); otherwise the first other
-/// failure decides, and a review cut entirely by the deadline is `review timed out`.
-fn all_failed(tasks: Vec<FinderTask>) -> EngineError {
-    let mut retryable: Option<ChatError> = None;
-    let mut fatal: Option<EngineError> = None;
-    for task in tasks {
-        let error = match task.result {
-            Ok(_) => continue,
-            Err(FinderFailure::TimedOut) => timed_out(),
-            // Never retryable: a retry would spend the same tokens again.
-            Err(FinderFailure::TokenBudget) => {
-                EngineError::Fatal("review stopped: token budget reached".into())
-            }
-            Err(FinderFailure::Agent(AgentError::Chat(err))) if is_retryable(&err) => {
-                retryable.get_or_insert(err);
-                continue;
-            }
-            Err(FinderFailure::Agent(AgentError::Chat(err))) => chat_error(err),
-            Err(FinderFailure::Agent(AgentError::Unparseable(_))) => {
-                EngineError::Fatal("LLM: review output could not be parsed".into())
-            }
-            Err(FinderFailure::Agent(AgentError::ToolsUnsupported(message))) => {
-                chat_error(ChatError::ToolsUnsupported(message))
-            }
-        };
-        fatal.get_or_insert(error);
-    }
-    match (fatal, retryable) {
-        (Some(error), _) => error,
-        (None, Some(err)) => chat_error(err),
-        (None, None) => timed_out(),
-    }
-}
-
-fn push_once(warnings: &mut Vec<String>, warning: String) {
-    if !warnings.contains(&warning) {
-        warnings.push(warning);
-    }
-}
-
 async fn run_all(
     llm: FinderLlm<'_>,
     input: &FinderInput<'_>,
@@ -580,9 +303,15 @@ struct FinderJob<'a> {
     rescue: bool,
 }
 
+/// Whether an agent of `kind` reads the whole change: `Generalist` and `Bug` with the repository
+/// tools. Only these are gated on coverage and get the synthesis rescue.
+fn covers_whole_change(kind: SpecialistKind, tools: AgentTools<'_>) -> bool {
+    matches!(tools, AgentTools::Full(_))
+        && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug)
+}
+
 /// One specialist on one batch: Pass 1, prose recovery when Pass 1 wrote its findings as
-/// prose, then (`Generalist` and `Bug` with the repository tools, when [`synthesis_gate`]
-/// allows) Pass 2 with its own prose recovery, merged into Pass 1's findings.
+/// prose, then (when it [`covers_whole_change`]) the [`synthesis_rescue`].
 async fn run_task(
     llm: FinderLlm<'_>,
     job: FinderJob<'_>,
@@ -594,80 +323,83 @@ async fn run_task(
     let kind = job.kind;
     let rescue_job = FinderJob {
         kind,
-        prompt: String::new(),
+        prompt: job.prompt.clone(),
         files: job.files,
         max_steps: job.max_steps.min(SYNTHESIS_MAX_STEPS),
         rescue: true,
     };
-    let prompt = job.prompt.clone();
     let submit = SubmitFindings::new(kind, batch, allowed.clone());
     let mut pass1 = match run_one(llm, job, tools, &submit, deadline).await {
         Ok(outcome) => outcome,
         Err(failure) => return FinderTask::failed(batch, kind, failure),
     };
     let submission = std::mem::take(&mut pass1.result);
-    let mut findings = pass_findings(llm, &submit, submission, FinderPass::Pass1, deadline).await;
     let mut outcome = pass1.map(|_| Vec::new());
+    outcome.result = pass_findings(llm, &submit, submission, FinderPass::Pass1, deadline).await;
 
-    let mut synthesis_skipped = None;
-    let mut synthesis_candidates = 0;
-    let rescues = matches!(tools, AgentTools::Full(_))
-        && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug);
-    if rescues {
-        let gate = synthesis_gate(
-            llm.primary.token_budget.map(Arc::as_ref),
-            deadline.saturating_duration_since(Instant::now()),
-            outcome.mean_step,
-        );
-        match gate {
-            Err(skipped) => {
-                tracing::debug!(
-                    specialist = kind.label(),
-                    batch,
-                    synthesis_skipped = skipped.label(),
-                    "synthesis rescue skipped"
-                );
-                synthesis_skipped = Some(skipped);
-            }
-            Ok(()) => {
-                let rescue_job = FinderJob {
-                    prompt: synthesis_prompt(&prompt, &outcome, &findings),
-                    ..rescue_job
-                };
-                let submit = SubmitFindings::new(kind, batch, allowed);
-                match run_one(llm, rescue_job, tools, &submit, deadline).await {
-                    Ok(mut pass2) => {
-                        let submission = std::mem::take(&mut pass2.result);
-                        let added = pass_findings(
-                            llm,
-                            &submit,
-                            submission,
-                            FinderPass::SynthesisRescue,
-                            deadline,
-                        )
-                        .await;
-                        synthesis_candidates = merge_findings(&mut findings, added);
-                        outcome.steps_used += pass2.steps_used;
-                        outcome.opened_files.extend(pass2.opened_files);
-                    }
-                    // Pass 1's findings stand on their own.
-                    Err(failure) => tracing::warn!(
-                        specialist = kind.label(),
-                        batch,
-                        failure = ?failure,
-                        "synthesis rescue failed; keeping the first pass findings"
-                    ),
-                }
-            }
-        }
-    }
-    outcome.result = findings;
+    let rescued = if covers_whole_change(kind, tools) {
+        let submit = SubmitFindings::new(kind, batch, allowed);
+        synthesis_rescue(llm, rescue_job, tools, &submit, &mut outcome, deadline).await
+    } else {
+        Ok(0)
+    };
     FinderTask {
         batch,
         kind,
         result: Ok(outcome),
-        synthesis_skipped,
-        synthesis_candidates,
+        synthesis_skipped: rescued.err(),
+        synthesis_candidates: rescued.unwrap_or(0),
+    }
+}
+
+/// Pass 2, when [`synthesis_gate`] allows it: looks again with what Pass 1 opened and found (`job`
+/// carries Pass 1's prompt), and merges its findings, its own prose recovery included, into
+/// `pass1`. Returns how many it added; a failed Pass 2 adds none.
+async fn synthesis_rescue(
+    llm: FinderLlm<'_>,
+    job: FinderJob<'_>,
+    tools: AgentTools<'_>,
+    submit: &SubmitFindings<'_>,
+    pass1: &mut AgentOutcome<Vec<FinderFinding>>,
+    deadline: Instant,
+) -> Result<usize, SynthesisSkipped> {
+    let (specialist, batch) = (submit.kind.label(), submit.batch);
+    synthesis_gate(
+        llm.primary.token_budget.map(Arc::as_ref),
+        deadline.saturating_duration_since(Instant::now()),
+        pass1.mean_step,
+    )
+    .inspect_err(|skipped| {
+        tracing::debug!(
+            specialist,
+            batch,
+            synthesis_skipped = skipped.label(),
+            "synthesis rescue skipped"
+        );
+    })?;
+    let job = FinderJob {
+        prompt: synthesis_prompt(&job.prompt, pass1),
+        ..job
+    };
+    match run_one(llm, job, tools, submit, deadline).await {
+        Ok(mut pass2) => {
+            let submission = std::mem::take(&mut pass2.result);
+            let origin = FinderPass::SynthesisRescue;
+            let added = pass_findings(llm, submit, submission, origin, deadline).await;
+            pass1.steps_used += pass2.steps_used;
+            pass1.opened_files.extend(pass2.opened_files);
+            Ok(merge_findings(&mut pass1.result, added))
+        }
+        // Pass 1's findings stand on their own.
+        Err(failure) => {
+            tracing::warn!(
+                specialist,
+                batch,
+                failure = ?failure,
+                "synthesis rescue failed; keeping the first pass findings"
+            );
+            Ok(0)
+        }
     }
 }
 
@@ -695,14 +427,11 @@ fn synthesis_gate(
 
 /// Pass 1's prompt unchanged (so the provider's prompt cache still matches it), then what
 /// Pass 1 opened, its latest tool calls and its findings, then the rescue task.
-fn synthesis_prompt(
-    prompt: &str,
-    pass1: &AgentOutcome<Vec<FinderFinding>>,
-    findings: &[FinderFinding],
-) -> String {
+fn synthesis_prompt(prompt: &str, pass1: &AgentOutcome<Vec<FinderFinding>>) -> String {
     let mut opened: Vec<&str> = pass1.opened_files.iter().map(String::as_str).collect();
     opened.sort_unstable();
-    let current = findings
+    let current = pass1
+        .result
         .iter()
         .map(|finding| {
             let s = &finding.suggestion;
@@ -796,94 +525,6 @@ async fn pass_findings(
     tag(recovered, FinderPass::ProseRecovery)
 }
 
-/// Whether `text` may describe findings in prose: at least [`PROSE_MIN_CHARS`] characters
-/// that match at least [`PROSE_MIN_SIGNAL_GROUPS`] of defect words, action words and a
-/// file/line reference (`src/a.rs:12`, `line 12`).
-fn looks_like_findings(text: &str) -> bool {
-    if text.trim().chars().count() < PROSE_MIN_CHARS {
-        return false;
-    }
-    let lower = text.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let defect = words
-        .iter()
-        .any(|word| DEFECT_STEMS.iter().any(|stem| word.starts_with(stem)));
-    let action = words.iter().any(|word| ACTION_WORDS.contains(word));
-    let reference = has_file_line_reference(&lower);
-    [defect, action, reference]
-        .into_iter()
-        .filter(|&signal| signal)
-        .count()
-        >= PROSE_MIN_SIGNAL_GROUPS
-}
-
-/// A `path.ext:12` / `dir/file:12` token, or `line 12` / `lines 12-14`.
-fn has_file_line_reference(lower: &str) -> bool {
-    let tokens: Vec<&str> = lower
-        .split_whitespace()
-        .map(|token| token.trim_matches(|c: char| "`'\"()[]{},;".contains(c)))
-        .collect();
-    let path_line = tokens.iter().any(|token| {
-        token.split_once(':').is_some_and(|(path, rest)| {
-            !path.is_empty()
-                && (path.contains('.') || path.contains('/'))
-                && rest.starts_with(|c: char| c.is_ascii_digit())
-        })
-    });
-    let line_word = tokens.windows(2).any(|pair| {
-        matches!(pair[0], "line" | "lines") && pair[1].starts_with(|c: char| c.is_ascii_digit())
-    });
-    path_line || line_word
-}
-
-/// One call to the fast model at [`PROSE_RECOVERY_EFFORT`] that turns `prose` into lean
-/// findings, keeping only those on a file of the batch. Any failure (chat error, no JSON
-/// array, the Finder deadline) recovers nothing.
-async fn recover_prose_findings(
-    llm: FinderLlm<'_>,
-    submit: &SubmitFindings<'_>,
-    prose: &str,
-    deadline: Instant,
-) -> Vec<Suggestion> {
-    let mut files: Vec<&str> = submit.allowed.keys().map(String::as_str).collect();
-    files.sort_unstable();
-    let prompt = format!(
-        "{}\n\n{}\n\n{PROSE_RECOVERY_TASK}",
-        wrap("batch_files", &files.join("\n")),
-        wrap("reviewer_notes", prose),
-    );
-    let call = llm.primary.with_model(llm.fast_model).single_turn(
-        "prose_recovery",
-        PROSE_RECOVERY_SYSTEM,
-        Some(PROSE_RECOVERY_EFFORT),
-        prompt,
-        PROSE_RECOVERY_MAX_TOKENS,
-    );
-    let text = match tokio::time::timeout_at(deadline, call).await {
-        Ok(Ok(text)) => text,
-        Ok(Err(err)) => {
-            tracing::warn!(error = %err, "finder prose recovery failed");
-            return Vec::new();
-        }
-        Err(_elapsed) => {
-            tracing::warn!("finder prose recovery cut by the deadline");
-            return Vec::new();
-        }
-    };
-    let Ok(found) = parse_suggestions(&text) else {
-        tracing::debug!("finder prose recovery answer has no JSON array");
-        return Vec::new();
-    };
-    let in_batch = found
-        .into_iter()
-        .filter(|s| submit.allowed.contains_key(&normalize_path(&s.file)))
-        .collect();
-    submit.with_default_category(in_batch)
-}
-
 /// One Finder pass of one specialist on one batch, cut at `deadline`. Every pass gets the
 /// budget band notes; Pass 1 of `Generalist` and `Bug` with the repository tools also gets a
 /// coverage ledger (debt notes) and the completion gate. `Security` and `Performance` look
@@ -903,9 +544,7 @@ async fn run_one(
         max_steps,
         rescue,
     } = job;
-    let gated = !rescue
-        && matches!(tools, AgentTools::Full(_))
-        && matches!(kind, SpecialistKind::Generalist | SpecialistKind::Bug);
+    let gated = !rescue && covers_whole_change(kind, tools);
     let with_code_index = matches!(tools, AgentTools::Full(toolbox) if toolbox.has_code_index());
     let system =
         build_finder_system_prompt(kind, matches!(tools, AgentTools::Full(_)), with_code_index);
@@ -1097,8 +736,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::agent::AgentLlm;
-    use crate::parse::CommentableRange;
+    use crate::finding::CommentableRange;
+    use crate::llm::AgentLlm;
     use crate::test_support::{ScriptedChat, call, msg_text, text_turn, tools_turn, user_text};
     use crate::workspace::RepoWorkspace;
 

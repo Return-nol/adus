@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Match, Regex};
 
-use crate::prompt::truncate_with_marker;
+use crate::text::truncate_with_marker;
 
 /// What a masked value is replaced with.
 pub(crate) const REDACTED: &str = "[REDACTED]";

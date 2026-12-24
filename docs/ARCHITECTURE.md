@@ -64,7 +64,7 @@ flowchart LR
     Engine -->|"Shallow clone + RAII Drop"| Clones
     Engine -->|"Fetch PR, diffs, threads, post review"| GitHosts
     Engine -->|"Read rules/memories, record reviews, poll for a Stop every 2s"| PG
-    Engine -->|"agent::run_react_loop / chat_single_turn"| LlmRouter
+    Engine -->|"agent::run_react_loop / llm::chat_single_turn"| LlmRouter
     LlmRouter -->|"Key selection + usage logging"| PG
     LlmRouter -->|"Model list cache (HMAC key)"| RD
     LlmRouter --> LLMs
@@ -76,7 +76,7 @@ flowchart LR
     Engine -->|"requirements::load, concurrent with the clone and Finder"| Reqs
     Reqs -->|"pr_requirements (PAT: Work Items / Issues read)"| GitHosts
     Reqs -->|"brief cache requirement_briefs, requirements_brief call"| PG
-    Reqs -->|"agent::chat_single_turn"| LlmRouter
+    Reqs -->|"llm::chat_single_turn"| LlmRouter
     Index -->|"cleared-env codegraph child"| Clones
 ```
 
@@ -93,7 +93,7 @@ crates/git      GitProvider / GitProviderFactory traits, CloneSpec, diff utiliti
 crates/llm      LlmClient / ChatService traits, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter
 crates/queue    Redis Streams job queue (XADD, XREADGROUP, XAUTOCLAIM), delivery dedup, distributed per-PR lock, worker heartbeats
 crates/plugins  Optional admin-toggled plugins (codegraph): PluginId catalog, PluginStatus, PluginRegistry, pinned release + verified installer, codegraph CLI runner, CodeIndexBackend (no dependency on other workspace crates)
-crates/review   Review & learning engine: workspace, tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
+crates/review   Review & learning engine: workspace, tools (+ tools/), redact, repo_instructions, llm, agent, coverage, specialists, finding, finder (+ finder/), rules_judge, rules_evidence, requirements, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, text, comment, error, trace, command, threads (+ threads/), learn, code_index, engine (+ engine/)
 crates/server   Axum router, AppState, ApiError/ApiJson/ApiPath/ApiQuery, cookie auth & RBAC, webhooks, doctor, embedded SPA
 crates/adus     CLI binary (serve, gen-secret, check-config, doctor, healthcheck, rereview), worker loop & scheduler, plugin startup reconcile, non-dumpable process
 web/            SvelteKit static SPA + shadcn-svelte (built to web/build and embedded into crates/server)
@@ -214,9 +214,9 @@ Within each review run (`start = Instant::now()` in `Engine::run`), stage deadli
 
 ---
 
-## 5. Review Pipeline Entry & Pre-Filters (`crates/review/src/engine.rs`)
+## 5. Review Pipeline Entry & Pre-Filters (`crates/review/src/engine.rs`, `engine/targets.rs`)
 
-Before spawning any LLM agents, `Engine::review_pr` executes deterministic gating and diff preparation:
+Before spawning any LLM agents, `Engine::review_pr` executes deterministic gating and diff preparation (the LLM stages after it are `engine/stages.rs`, posting output `engine/output.rs`):
 
 1. **Eligibility & Metadata:** Checks `repo.enabled`, `repo.auto_review` (bypassed by `Trigger::Command`), fetches PR (`base_sha`, `head_sha`), and resolves `(provider_id, primary_model, effective_fast_model())`. On `Updated` / `Command` it first runs push validation of open finding threads (§10; capped at `VALIDATE_TIMEOUT = 120 s`, its time added back to the review budget), then skips drafts (unless `Command`) and `ignored_title_keywords` (unless `Command`).
 2. **Diff Scope:**
@@ -241,7 +241,7 @@ Before spawning any LLM agents, `Engine::review_pr` executes deterministic gatin
 
 ## 6. Agentic Core Loop (`crates/review/src/agent.rs`)
 
-All tool-using agents in Adus — **Finder** (Pass 1 & Synthesis Rescue), **Verifier** (Light & Evidence Gate), and **Sharded Rules Evidence Collector** — run on one unified ReAct loop: `agent::run_react_loop`, while all non-tool LLM calls (`dedup`, `severity`, `enrich`, `prose_recovery`, `rule_shard`, `rule_judge`, `verify_diff_only`, `learn`, `thread_reply`, `thread_validate`) run through `agent::chat_single_turn`.
+All tool-using agents in Adus — **Finder** (Pass 1 & Synthesis Rescue), **Verifier** (Light & Evidence Gate), and **Sharded Rules Evidence Collector** — run on one unified ReAct loop: `agent::run_react_loop`, while all non-tool LLM calls (`dedup`, `severity`, `enrich`, `prose_recovery`, `rule_shard`, `rule_judge`, `verify_diff_only`, `learn`, `thread_reply`, `thread_validate`) run through `llm::chat_single_turn`.
 
 Every prompt and response through both functions is secret-redacted and emitted to the `adus_review::trace` target when `--trace` / `ADUS_TRACE` is enabled.
 
@@ -316,7 +316,7 @@ flowchart TD
    - Credited solely from the `[path: lines X-Y of Z]` header of successful `read_file` results (merged into contiguous windows; `0-0` covers empty files). `grep`/`list_dir`/`find_files` and same-turn reads do not satisfy debt.
    - When the model submits before reading all qualifying hunks (while not wrapping up and with `>= 2` investigating steps left), the gate refuses **once**, holds the submission as fallback (`cut_short` if the run later fails to submit, or restored if a subsequent accepted submission returns `[]`), and accepts the next submission unconditionally.
 3. **Anchor Validation Bounce:** On a `submit_findings` call while steps remain (`can_retry = true`), `SubmitFindings` checks once (`anchor_retried`) that every finding's file is in the batch and `line` is a commentable `+` line, bouncing with valid file names or the 5 nearest `+` lines on mismatch.
-4. **Sandboxed `Toolbox` & `ToolCache` (`tools.rs`, `workspace.rs`):**
+4. **Sandboxed `Toolbox` & `ToolCache` (`tools.rs`, `tools/`, `workspace.rs`):**
    - `read_file` (max 200 lines / 8,000 chars, rejects binary & > 2 MB), `grep` (40 groups / 8,000 chars, 10 s / 64 KB-per-line budget), `list_dir` (150 entries / 4,000 chars), `find_files` (150 paths / 4,000 chars).
    - `find_symbol` and `find_callers` join these only when the `Toolbox` holds a code index (`read_only_tool_defs` returns six defs); they share the `ToolCache`, are re-validated path by path and redacted like the others, and earn no `CoverageLedger` credit (SPEC §8.7).
    - Every path is validated via `RepoWorkspace::resolve` -> `RepoPath` (blocks `..`, `.git`, `.codegraph`, symlink escapes, and secret files like `.env`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`).
@@ -508,7 +508,7 @@ flowchart TD
 1. **Semantic Dedup:** Single-turn call (`fast_model` @ `Medium`, `1,024` tokens) over Verifier-kept + Sharded-Rules findings and `<existing_comments>` (up to 60 PR threads within `40,000` chars, bodies redacted & capped at `1,000` chars). Merges same-root-cause findings (preferring severity, then `precedent`) and drops `already_raised` findings (including prior `@adudu` comments). Safe fallback keeps all findings.
 2. **Severity Classifier:** Single-turn call (`fast_model` @ `Medium`, `1,024` tokens) labels findings with `severity: None` (`ShardedRules` findings keep `rule.severity`). Any missing/failed label defaults to `Warning`.
 3. **Enrichment & `check_fix`:** One call per finding (`ENRICH_CONCURRENCY = 4`, `fast_model` @ `Medium`, `2,048` tokens, stops starting inside `ENRICH_RESERVE = 20 s` before `post_verify`) adds a `title` (<= 100 chars; fallback = first sentence of `body`) and optional `suggestion` + `start_line`. **The Finder's verified `body` is never rewritten.** `check_fix` validates every suggestion against `CommentableRange` and bracket balance (`()`, `[]`, `{}`), stripping invalid suggestions while keeping the comment.
-4. **Precedent (`prompt::apply_precedent`):** The Verifier has already checked each kept finding's `precedent` index against `<memories>` and cleared any it answered `precedent_matches: false` for (`precedents_cleared`). A finding whose `precedent` index names an `exception` memory is forced to `Info` with a "declared by design / won't fix" note; a `fix_pattern` keeps its severity and gets a "similar case was fixed" note. Conventions and invalid indices are ignored. It runs after Severity and Enrichment so the classifier cannot undo it and the Enricher does not see appended precedent notes.
+4. **Precedent (`comment::apply_precedent`):** The Verifier has already checked each kept finding's `precedent` index against `<memories>` and cleared any it answered `precedent_matches: false` for (`precedents_cleared`). A finding whose `precedent` index names an `exception` memory is forced to `Info` with a "declared by design / won't fix" note; a `fix_pattern` keeps its severity and gets a "similar case was fixed" note. Conventions and invalid indices are ignored. It runs after Severity and Enrichment so the classifier cannot undo it and the Enricher does not see appended precedent notes.
 
 ### Cache-Weighted `TokenBudget` (`crates/review/src/budget.rs`)
 - `settings.max_review_input_tokens` (`0` = unlimited) is shared across Finder, Sharded Rules, Verifier, and post-verify stages.
@@ -520,7 +520,7 @@ flowchart TD
 ## 10. PR Commands, Thread Conversations & Closed-PR Learning
 
 - **`@adudu` Commands (`crates/review/src/command.rs`):** `Job::PrComment` verifies the commenter is a non-disabled Adus user (by email on Azure, `github_login` or public email on GitHub; ignoring Adus's own comments, whose trimmed body starts with `<!-- adudu -->`), parses `@adudu review [generalist|deep|specialists]` (enqueues `Job::ReviewPr` with `Trigger::Command`) or `@adudu remember: <text>` (stores an `active` repo memory and replies), or replies with command help.
-- **Thread conversations (`crates/review/src/threads.rs`):** After a review posts, the engine records one `review_threads` row per posted finding. A human reply in such a thread enqueues `Job::ThreadReply`: one traced single-turn call (`"thread_reply"`, `fast_model` @ `Low`) judges the reply against the finding and code, answers in the thread and updates its outcome and provider status. On `Updated`/`Command` reviews, `validate_open_threads` (`"thread_validate"`, `fast_model` @ `Low`, capped at `VALIDATE_TIMEOUT = 120 s`, not counted against the review budget) checks open threads whose files changed and resolves the fixed ones; the summary reports "N earlier finding(s) confirmed fixed".
+- **Thread conversations (`crates/review/src/threads.rs`, `threads/validate.rs`):** After a review posts, the engine records one `review_threads` row per posted finding. A human reply in such a thread enqueues `Job::ThreadReply`: one traced single-turn call (`"thread_reply"`, `fast_model` @ `Low`) judges the reply against the finding and code, answers in the thread and updates its outcome and provider status. On `Updated`/`Command` reviews, `validate_open_threads` (`"thread_validate"`, `fast_model` @ `Low`, capped at `VALIDATE_TIMEOUT = 120 s`, not counted against the review budget) checks open threads whose files changed and resolves the fixed ones; the summary reports "N earlier finding(s) confirmed fixed".
 - **Closed-PR Learning (`crates/review/src/learn.rs`):** When a PR closes/merges/abandons, webhooks enqueue `Job::LearnPr`. If `repo.enabled`, `learning_mode != off`, and `pr_learning_runs` has no entry for `(repo_id, pr_number, head_sha)`, `Engine::learn_pr` runs one curator `chat_single_turn` (`"learn"`, `primary_model` @ `settings.curator_effort`, `16,384` tokens) over `review_threads` outcomes and human discussion threads, alongside `<known_memories>` and `<rejected_memories>`. It yields up to `settings.max_learned_per_pr` `convention`, `exception` and `fix_pattern` repo memories (`source = pr_learning`), which may supersede similar existing ones; `learning_mode` decides whether they start `active` or `pending` (SPEC §8.5).
 
 ---

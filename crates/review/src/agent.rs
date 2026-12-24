@@ -14,20 +14,20 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use adus_llm::router::{ChatError, ChatService, UsageContext};
+use adus_llm::router::ChatError;
 use adus_llm::{
-    AssistantPart, ChatRequest, ChatResponse, Message, ReasoningEffort, ReasoningLimit, ToolCall,
-    ToolDef, ToolResult,
+    AssistantPart, ChatRequest, ChatResponse, Message, ReasoningLimit, ToolCall, ToolDef,
+    ToolResult,
 };
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use tokio::time::Instant;
-use uuid::Uuid;
 
 use crate::budget::TokenBudget;
 use crate::coverage::{CoverageLedger, PendingSignature};
-use crate::prompt::truncate_with_marker;
+use crate::llm::AgentLlm;
 use crate::redact::redact_secrets;
+use crate::text::{TRUNCATED_MARKER, truncate_with_marker};
 use crate::tools::{ToolOutput, Toolbox, parse_read_header_range};
 use crate::trace;
 
@@ -62,8 +62,6 @@ const VERIFY_WIDEN_BEFORE: u64 = 20;
 const VERIFY_WIDEN_AFTER: u64 = 10;
 /// Tool outputs kept after a context overflow are cut to this many chars.
 const OVERFLOW_TOOL_CHARS: usize = 500;
-/// Appended to a tool output cut after a context overflow.
-pub(crate) const TRUNCATED_MARKER: &str = "\n[output truncated]";
 /// Tool calls kept in [`AgentOutcome::recent_tool_calls`].
 const RECENT_TOOL_CALLS: usize = 20;
 /// Most characters of a call's arguments kept in its summary.
@@ -264,107 +262,6 @@ pub(crate) enum AgentTools<'a> {
     SubmitOnly,
     /// No tools at all (the model rejected tool calling); results come from prose.
     NoTools,
-}
-
-/// Shared LLM call context carried by review stages before binding a system prompt and effort.
-#[derive(Clone, Copy)]
-pub(crate) struct LlmContext<'a> {
-    pub chat: &'a dyn ChatService,
-    pub provider_id: Uuid,
-    pub model: &'a str,
-    pub usage: &'a UsageContext,
-    pub token_budget: Option<&'a Arc<TokenBudget>>,
-}
-
-impl<'a> LlmContext<'a> {
-    /// Returns a copy targeting `model` while keeping the same provider, usage, and budget.
-    pub(crate) fn with_model<'b>(self, model: &'b str) -> LlmContext<'b>
-    where
-        'a: 'b,
-    {
-        LlmContext {
-            chat: self.chat,
-            provider_id: self.provider_id,
-            model,
-            usage: self.usage,
-            token_budget: self.token_budget,
-        }
-    }
-
-    /// Binds `system` and `effort` for a ReAct loop or single-turn call.
-    pub(crate) fn for_agent(
-        self,
-        system: &'a str,
-        effort: Option<ReasoningEffort>,
-    ) -> AgentLlm<'a> {
-        AgentLlm {
-            chat: self.chat,
-            provider_id: self.provider_id,
-            model: self.model,
-            system,
-            effort,
-            usage: self.usage,
-        }
-    }
-
-    /// Runs a single-turn text call and records its input tokens in `self.token_budget`.
-    pub(crate) async fn single_turn(
-        self,
-        call: &'static str,
-        system: &str,
-        effort: Option<ReasoningEffort>,
-        prompt: String,
-        max_tokens: u32,
-    ) -> Result<String, ChatError> {
-        let llm = LlmContext::for_agent(self, system, effort);
-        chat_single_turn(
-            &llm,
-            call,
-            self.token_budget.map(Arc::as_ref),
-            prompt,
-            max_tokens,
-        )
-        .await
-    }
-}
-
-/// Where and how the agent talks to the model.
-#[derive(Clone, Copy)]
-pub(crate) struct AgentLlm<'a> {
-    pub chat: &'a dyn ChatService,
-    pub provider_id: Uuid,
-    pub model: &'a str,
-    pub system: &'a str,
-    pub effort: Option<ReasoningEffort>,
-    /// Cloned into every `chat` call.
-    pub usage: &'a UsageContext,
-}
-
-/// Single-turn text call at `llm.effort` (default `Low`), recording `input_tokens` into
-/// `token_budget`. `call` names it in the live trace.
-pub(crate) async fn chat_single_turn(
-    llm: &AgentLlm<'_>,
-    call: &'static str,
-    token_budget: Option<&TokenBudget>,
-    prompt: String,
-    max_tokens: u32,
-) -> Result<String, ChatError> {
-    trace::prompt(Some(call), llm.system, &prompt);
-    let request = ChatRequest::text(llm.model, llm.system, prompt, max_tokens)
-        .with_effort(llm.effort.unwrap_or(ReasoningEffort::Low));
-    let response = llm
-        .chat
-        .chat(llm.provider_id, request, llm.usage.clone())
-        .await?;
-    trace::response(1, &response);
-    if let Some(budget) = token_budget {
-        budget.add(
-            response.input_tokens,
-            response.cache_read_tokens,
-            response.cache_write_tokens,
-        );
-    }
-    Ok(response.text)
 }
 
 /// Runs the agent on `prompt` (the first user message) until it submits a result.
@@ -1168,6 +1065,9 @@ mod tests {
         AssistantPart, ChatRequest, ChatResponse, ReasoningEffort, ToolCall, ToolResult, UserPart,
     };
     use serde_json::json;
+
+    use adus_llm::router::UsageContext;
+    use uuid::Uuid;
 
     use super::*;
     use crate::test_support::{ScriptedChat, call, msg_text, text_turn, tool_names, tools_turn};

@@ -17,13 +17,15 @@ use serde_json::Value;
 use tokio::time::Instant;
 use tracing::Instrument;
 
-use crate::finder::FinderPass;
-use crate::parse::{CommentableRange, Suggestion, array_arg, parse_u32_field};
-use crate::prompt::{diff_block, severity_name, wrap};
+use crate::finding::{CandidateFinding, CommentableRange, FinderPass, Suggestion};
+use crate::parse::{array_arg, json_values, parse_u32_field, severity_name};
+use crate::prompt::diff_block;
 use crate::redact::redact_secrets;
-use crate::rules_evidence::{EvidenceVerdict, RuleEvidenceContext, verify_rule_candidate};
+use crate::rules_evidence::{
+    EvidenceVerdict, RawShardViolation, RuleEvidenceContext, verify_rule_candidate,
+};
 use crate::specialists::SpecialistKind;
-use crate::verifier::CandidateFinding;
+use crate::text::wrap;
 
 /// Shard calls in flight at once.
 const SHARD_CONCURRENCY: usize = 4;
@@ -61,21 +63,6 @@ Answer with one JSON object and nothing else:
 number>, \"start_line\": <optional first line of a multi-line violation>, \"claim\": \"<which \
 rule is broken and how, naming the code>\"}]}
 Use an empty list when no rule is violated. `line` should be a \"+\" row of the diff.";
-
-/// A rule violation claimed by a shard call, anchored to a line of the file's diff.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RawShardViolation {
-    /// Zero-based index into the `matching_rules` slice given to [`build_shard_prompts`].
-    pub rule_index: usize,
-    /// A `+` line of the file's diff (new-file numbering).
-    pub line: u32,
-    /// First line of a multi-line violation, always before `line` in the same hunk.
-    pub start_line: Option<u32>,
-    pub claim: String,
-    /// The line the model cited when it was not a `+` line and `line` was moved to the nearest
-    /// one; `None` when `line` is what the model cited.
-    pub cited_line: Option<u32>,
-}
 
 /// `(system, user)` prompts that judge `matching_rules` against one changed file. Rules are
 /// numbered `[1]..[n]` in slice order, which is what `rule_id` in the reply refers to.
@@ -135,16 +122,9 @@ fn parse_shard_response(
 
 /// The first list of violation objects in `raw`. An empty list counts only when no list has
 /// entries, so a `[]` in the lead-in prose cannot hide the real one.
-// O(n²) on text with many `{` or `[` that are not JSON; fine, since model replies are small.
 fn shard_items(raw: &str) -> Option<Vec<Value>> {
     let mut saw_empty = false;
-    for (start, _) in raw.match_indices(['{', '[']) {
-        let Some(Ok(value)) = serde_json::Deserializer::from_str(&raw[start..])
-            .into_iter::<Value>()
-            .next()
-        else {
-            continue;
-        };
+    for value in json_values::<Value>(raw, &['{', '[']) {
         let items = match value {
             Value::Object(_) => {
                 match array_arg(&value, "violations").or_else(|| array_arg(&value, "findings")) {
@@ -460,8 +440,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::agent::LlmContext;
     use crate::budget::TokenBudget;
+    use crate::llm::LlmContext;
     use crate::test_support::{ScriptedChat, call, rule, text_turn, tools_turn, user_text};
     use crate::tools::Toolbox;
     use crate::workspace::RepoWorkspace;

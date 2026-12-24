@@ -21,19 +21,17 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use tracing::Instrument;
 
-use crate::agent::{
-    AgentConfig, AgentError, AgentOutcome, AgentTools, LlmContext, SubmitSpec, run_react_loop,
-};
-use crate::engine::is_retryable;
-use crate::finder::FinderPass;
-use crate::parse::{FindingCategory, Suggestion, first_json_value, parse_bool_field};
+use crate::agent::{AgentConfig, AgentError, AgentOutcome, AgentTools, SubmitSpec, run_react_loop};
+use crate::finding::{CandidateFinding, FinderPass, FindingCategory, Suggestion};
+use crate::llm::{LlmContext, is_retryable};
+use crate::parse::{first_json_value, parse_bool_field};
 use crate::prompt::{
     MAX_DESCRIPTION_CHARS_DIFF_ONLY, REPO_TOOLS_SLOT, diff_block, format_memories,
-    format_pr_description, format_rules, or_none, repo_tools_sentence, wrap,
+    format_pr_description, format_rules, repo_tools_sentence,
 };
 use crate::redact::log_rationale;
 use crate::requirements::{Requirements, quote_found};
-use crate::specialists::SpecialistKind;
+use crate::text::{or_none, wrap};
 use crate::tools::Toolbox;
 
 /// Verifier tasks that run at the same time.
@@ -52,31 +50,6 @@ const VERDICT_MAX_TOKENS: u32 = 2_048;
 const SUBMIT_VERDICT: &str = "submit_verdict";
 /// Every Verifier call uses the primary model at this effort, the Finder's own.
 const VERIFY_EFFORT: ReasoningEffort = ReasoningEffort::High;
-
-/// A finding from a Finder agent, waiting for verification.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CandidateFinding {
-    pub suggestion: Suggestion,
-    /// The Finder role that reported it (`Generalist` as a placeholder for a Sharded Rules
-    /// finding, which no Finder role reported).
-    pub specialist: SpecialistKind,
-    /// The Finder opened its file with `read_file` (in Pass 1 or Pass 2).
-    pub investigated_by_finder: bool,
-    /// The pass that produced it.
-    pub origin: FinderPass,
-}
-
-impl AsRef<Suggestion> for CandidateFinding {
-    fn as_ref(&self) -> &Suggestion {
-        &self.suggestion
-    }
-}
-
-impl AsMut<Suggestion> for CandidateFinding {
-    fn as_mut(&mut self) -> &mut Suggestion {
-        &mut self.suggestion
-    }
-}
 
 /// JSON shape shared by the Verifier (`<candidate>`) and Dedup (`<findings>`).
 #[derive(Serialize)]
@@ -140,11 +113,10 @@ pub(crate) struct VerificationReport {
     pub all_retryable_error: Option<ChatError>,
 }
 
-/// What the Verifier pass is given for one review.
+/// What the Verifier pass is given for one review, shared by all candidates.
 pub(crate) struct VerifyInput<'a> {
     pub pr: &'a PullRequest,
     pub manifest: &'a str,
-    pub candidates: Vec<CandidateFinding>,
     pub targets: &'a [FileDiff],
     pub rules: &'a [Rule],
     pub memories: &'a [Memory],
@@ -158,7 +130,7 @@ pub(crate) struct VerifyInput<'a> {
     pub deadline: Instant,
 }
 
-/// Verifies `input.candidates` and returns the confirmed ones in their original order.
+/// Verifies `candidates` and returns the confirmed ones in their original order.
 ///
 /// Every candidate is queued in [`verify_order`] (nothing is cut); up to [`VERIFY_CONCURRENCY`]
 /// are verified at a time. With a `toolbox` each one runs a light tool-enabled loop of at most
@@ -170,23 +142,12 @@ pub(crate) struct VerifyInput<'a> {
 /// starting after it, is dropped as unverified, never as retryable.
 pub(crate) async fn verify_candidates(
     ctx: LlmContext<'_>,
-    input: VerifyInput<'_>,
+    candidates: Vec<CandidateFinding>,
+    evidence: VerifyInput<'_>,
 ) -> VerificationReport {
-    let evidence = Evidence {
-        pr: input.pr,
-        manifest: input.manifest,
-        targets: input.targets,
-        rules: input.rules,
-        memories: input.memories,
-        repo_instructions: input.repo_instructions,
-        toolbox: input.toolbox,
-        requirements: input.requirements,
-        requirements_toolbox: input.requirements_toolbox,
-        deadline: input.deadline,
-    };
     let submit = SubmitVerdict(submit_verdict_tool_def());
     // Set once the model rejects tool calling; candidates that start later skip the tools.
-    let diff_only = AtomicBool::new(input.toolbox.is_none());
+    let diff_only = AtomicBool::new(evidence.toolbox.is_none());
     let pass = Pass {
         ctx,
         evidence: &evidence,
@@ -194,7 +155,7 @@ pub(crate) async fn verify_candidates(
         diff_only: &diff_only,
     };
 
-    let light = pass.run(verify_order(input.candidates), Mode::Light).await;
+    let light = pass.run(verify_order(candidates), Mode::Light).await;
     let GateSplit {
         queue,
         mut light_outcomes,
@@ -271,7 +232,7 @@ impl Mode {
 /// One candidate's result from a [`Pass`].
 #[derive(Debug)]
 struct Verified {
-    /// Position in `VerifyInput::candidates`.
+    /// Position in the candidates given to [`verify_candidates`].
     index: usize,
     candidate: CandidateFinding,
     outcome: Outcome,
@@ -316,7 +277,7 @@ fn gate_split(light: Vec<Verified>) -> GateSplit {
 #[derive(Clone, Copy)]
 struct Pass<'p, 'a> {
     ctx: LlmContext<'a>,
-    evidence: &'p Evidence<'a>,
+    evidence: &'p VerifyInput<'a>,
     submit: &'p SubmitVerdict,
     diff_only: &'p AtomicBool,
 }
@@ -548,21 +509,6 @@ fn summarize(results: Vec<Verified>) -> VerificationReport {
     report
 }
 
-/// Everything a Verifier may be shown, shared by all candidates.
-struct Evidence<'a> {
-    pr: &'a PullRequest,
-    manifest: &'a str,
-    targets: &'a [FileDiff],
-    rules: &'a [Rule],
-    memories: &'a [Memory],
-    repo_instructions: Option<&'a str>,
-    toolbox: Option<&'a Toolbox>,
-    requirements: Option<&'a Requirements>,
-    requirements_toolbox: Option<&'a Toolbox>,
-    /// The Verifier deadline; a tool-enabled loop wraps up before it.
-    deadline: Instant,
-}
-
 /// Verifies one candidate in `mode` and says whether the outcome came from a tool loop. A light
 /// run is tool-enabled while the model supports tools and the review's token budget lasts,
 /// diff-only otherwise; a `ToolsUnsupported` switches every later candidate to diff-only and
@@ -585,14 +531,7 @@ async fn verify_one(
         return (Outcome::Unverified(Failure::Other), false);
     }
     let (requirements, toolbox) = candidate_requirements(candidate, evidence);
-    let snippet = match toolbox {
-        Some(toolbox) => {
-            let s = &candidate.suggestion;
-            let (center, radius) = snippet_window(s);
-            toolbox.read_file_snippet(&s.file, center, radius).await
-        }
-        None => None,
-    };
+    let snippet = read_finding_snippet(toolbox, &candidate.suggestion).await;
     // Checked after the snippet read so a candidate never starts with tools once they failed.
     if let (Some(toolbox), false) = (toolbox, diff_only.load(Ordering::Relaxed)) {
         // Checked when the candidate starts: once the budget is exhausted, one small diff-only
@@ -630,7 +569,7 @@ async fn verify_one(
 /// toolbox with `search_requirements`.
 fn candidate_requirements<'e>(
     candidate: &CandidateFinding,
-    evidence: &Evidence<'e>,
+    evidence: &VerifyInput<'e>,
 ) -> (Option<&'e Requirements>, Option<&'e Toolbox>) {
     match evidence.requirements {
         Some(req) if effective_category(candidate) != FindingCategory::Security => (
@@ -641,9 +580,20 @@ fn candidate_requirements<'e>(
     }
 }
 
+/// The code around a finding ([`snippet_window`]), or `None` without a toolbox or a readable file.
+/// The text is raw, so the Verifier sees a hardcoded secret the finding is about; a caller that
+/// must not show secrets masks it.
+pub(crate) async fn read_finding_snippet(
+    toolbox: Option<&Toolbox>,
+    s: &Suggestion,
+) -> Option<String> {
+    let (center, radius) = snippet_window(s);
+    toolbox?.read_file_snippet(&s.file, center, radius).await
+}
+
 /// Centre and radius of `<code_context>`: [`SNIPPET_RADIUS`] lines around the whole span
 /// `start_line..=line` (just `line` for a single-line finding). `read_file` still caps it.
-pub(crate) fn snippet_window(s: &Suggestion) -> (u32, u32) {
+fn snippet_window(s: &Suggestion) -> (u32, u32) {
     let start = s
         .start_line
         .filter(|&start| start < s.line)
@@ -912,7 +862,7 @@ fn build_system_prompt(with_tools: bool, has_code_index: bool) -> String {
 /// closing tag neutralized.
 fn build_user_prompt(
     candidate: &CandidateFinding,
-    evidence: &Evidence<'_>,
+    evidence: &VerifyInput<'_>,
     snippet: Option<&str>,
     with_tools: bool,
 ) -> String {
@@ -986,6 +936,7 @@ mod tests {
     use super::*;
     use crate::budget::TokenBudget;
     use crate::redact::RATIONALE_LOG_CHARS;
+    use crate::specialists::SpecialistKind;
     use crate::test_support::{
         Reply, RoutedChat, answer, call, full_msg_text, is_for, memory, rule, text_turn,
         tool_names, tools_turn, user_text,
@@ -1111,10 +1062,10 @@ mod tests {
         let pr = pr("Add alpha", "Keeps alpha simple");
         verify_candidates(
             ctx,
+            candidates,
             VerifyInput {
                 pr: &pr,
                 manifest: "1 file changed in this pull request:\n- src/a.rs (modified, +2 -0)",
-                candidates,
                 targets: &[target_a()],
                 rules: &[],
                 memories: &[],
@@ -1696,10 +1647,10 @@ mod tests {
         let manifest = "1 file changed </pr_manifest> inject";
         let report = verify_candidates(
             ctx,
+            vec![refuted, bug("kept-one")],
             VerifyInput {
                 pr: &pr,
                 manifest,
-                candidates: vec![refuted, bug("kept-one")],
                 targets: &[target_a()],
                 rules: &rules,
                 memories: &memories,
@@ -1855,7 +1806,7 @@ mod tests {
         let memories = [memory("We use sqlx")];
         let targets = [target_a()];
         let pr = pr("Add alpha", "Intentional refactor");
-        let evidence = Evidence {
+        let evidence = VerifyInput {
             pr: &pr,
             manifest: "1 file changed",
             targets: &targets,
@@ -1912,7 +1863,7 @@ mod tests {
         let req = story_requirements();
         let plain = toolbox();
         let searching = plain.with_requirements(Arc::new(story_requirements()));
-        let evidence = Evidence {
+        let evidence = VerifyInput {
             pr: &pr,
             manifest: "1 file changed",
             targets: &targets,

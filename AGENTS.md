@@ -37,7 +37,7 @@ crates/git      GitProvider, GitProviderFactory, CloneSpec, diff utilities, GitH
 crates/llm      LlmClient, OpenAI / Anthropic / Gemini / OpenAI-compatible clients, ReasoningEffort, LlmRouter (ChatService)
 crates/queue    Redis Streams job queue, delivery dedup, per-PR lock, worker heartbeats
 crates/plugins  admin-toggled optional plugins (codegraph): catalog, per-process install registry, verified downloader, CLI runner, CodeIndexBackend (no workspace deps)
-crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools, redact, repo_instructions, agent, coverage, specialists, finder, rules_judge, rules_evidence, requirements, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, trace, command, threads, learn, code_index, engine
+crates/review   workspace (GitCliCloner, RepoWorkspace, RepoPath), tools (+ tools/), redact, repo_instructions, llm, agent, coverage, specialists, finding, finder (+ finder/), rules_judge, rules_evidence, requirements, verifier, discussion, dedup, severity, enrich, budget, small_pr, prompt, parse, text, comment, error, trace, command, threads (+ threads/), learn, code_index, engine (+ engine/)
 crates/server   axum: router(), state.rs, error.rs, auth.rs, spa.rs, webhooks.rs, doctor.rs, api/*
 crates/adus     binary (serve, gen-secret, check-config, doctor, healthcheck), worker loop & scheduler
 migrations/     sqlx migrations (0001..0015), embedded by crates/db
@@ -86,7 +86,7 @@ Use the trace, not guesses, to diagnose review quality, refusals, timeouts or to
 
 Rules:
 
-- Every new LLM call goes through `agent::run_react_loop` or `agent::chat_single_turn` (with a new `call` label), so it is traced. Never call `ChatService::chat` directly from review code.
+- Every new LLM call goes through `agent::run_react_loop` or `llm::chat_single_turn` (with a new `call` label), so it is traced. Never call `ChatService::chat` directly from review code.
 - Every traced or debug-logged model text passes through `redact_secrets`; trace events live only in `crates/review/src/trace.rs`.
 - A trace contains source code and full prompts. Keep run logs under `.superpowers/` (git-ignored), never commit them, and never enable `--trace` in production or Docker defaults.
 

@@ -12,23 +12,25 @@ use adus_db::learning_runs::{self, LearningOutcome, NewLearningRun};
 use adus_db::memories::{
     self, Evidence, Memory, MemoryKind, MemorySource, MemoryStatus, NewMemory,
 };
+use adus_db::repositories::{self, Repository};
 use adus_db::review_threads::{self, ReviewThread, ThreadOutcome};
 use adus_db::rules::KnowledgeScope;
-use adus_db::{repositories, settings};
-use adus_git::{GitError, PrThread, PrThreadComment};
+use adus_db::settings;
+use adus_git::{PrThread, PrThreadComment};
 use adus_llm::ReasoningEffort;
 use adus_llm::router::UsageContext;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::agent::LlmContext;
 use crate::command::{MAX_MEMORY_CHARS, authorize};
 use crate::discussion::{MAX_BODY_CHARS, MAX_THREADS_CHARS};
-use crate::engine::{Engine, EngineError, chat_error, db_error, is_retryable};
+use crate::engine::Engine;
+use crate::error::{EngineError, chat_error, db_error};
+use crate::llm::{LlmContext, is_retryable};
 use crate::parse::first_json_object;
-use crate::prompt::{truncate_with_marker, wrap};
 use crate::redact::redact_secrets;
+use crate::text::{truncate_with_marker, wrap};
 
 /// Output cap of the curator answer; OpenAI counts reasoning tokens in it too.
 const LEARN_MAX_TOKENS: u32 = 16_384;
@@ -143,13 +145,9 @@ impl Engine {
         }
         let conn = self.connection(&repo).await?;
         let (git, repo_ref) = self.provider(&conn, &repo)?;
-        let pr = match git.get_pr(&repo_ref, pr_number).await {
-            Ok(pr) => pr,
-            Err(GitError::NotFound) => {
-                return Err(EngineError::Fatal("pull request not found".into()));
-            }
-            Err(err) => return Err(self.fetch_error(&conn, err).await),
-        };
+        let pr = self
+            .fetch_pr(&conn, git.as_ref(), &repo_ref, pr_number)
+            .await?;
         let head_sha = pr.head_sha.as_str();
         let exists = learning_runs::exists(&self.db, repository_id, pr_number, head_sha);
         if exists.await.map_err(db_error)? {
@@ -193,13 +191,8 @@ impl Engine {
             review_id: None,
             repository_id: Some(repository_id),
         };
-        let llm = LlmContext {
-            chat: self.chat.as_ref(),
-            provider_id,
-            model: &primary_model,
-            usage: &usage,
-            token_budget: None,
-        };
+        let llm =
+            LlmContext::without_budget(self.chat.as_ref(), provider_id, &primary_model, &usage);
         let prompt = build_user_prompt(&qualifying, &known);
         let text = match llm
             .single_turn(
@@ -236,21 +229,44 @@ impl Engine {
             repository_id,
             max_learned,
         );
+        self.store_learned(&repo, conn.kind, pr_number, &valid, &qualifying, &known)
+            .await?;
+
+        let outcome = if valid.is_empty() {
+            LearningOutcome::NothingToLearn
+        } else {
+            LearningOutcome::Learned
+        };
+        record(outcome, valid.len()).await.map_err(db_error)
+    }
+
+    /// Stores each learned memory with its evidence. In `auto` mode it is active at once when an
+    /// Adus-confirmed fix or a registered user (see [`Engine::defender`]) stands behind it;
+    /// otherwise an admin decides.
+    async fn store_learned(
+        &self,
+        repo: &Repository,
+        kind: ConnectionKind,
+        pr_number: i64,
+        valid: &[ValidMemory],
+        threads: &[CuratorThread<'_>],
+        known: &[Memory],
+    ) -> Result<(), EngineError> {
         let known_map: HashMap<Uuid, &Memory> = known.iter().map(|m| (m.id, m)).collect();
 
         // ponytail: memories and the run row are not one transaction; a DB error between them
         // retries the job and may store a memory twice.
-        for item in &valid {
+        for item in valid {
             let target = item.updates.and_then(|id| known_map.get(&id).copied());
-            let evidence = build_evidence(&item.sources, &qualifying, pr_number, target);
+            let evidence = build_evidence(&item.sources, threads, pr_number, target);
             let source_url = evidence.first().map(|e| e.url.as_str());
 
             let (status, created_by) = match repo.learning_mode {
                 LearningMode::Auto => {
-                    if is_adus_fixed_only(item, &qualifying) {
+                    if is_adus_fixed_only(item, threads) {
                         (MemoryStatus::Active, None)
                     } else if let Some(defender) =
-                        self.defender(conn.kind, &qualifying, &item.sources).await?
+                        self.defender(kind, threads, &item.sources).await?
                     {
                         (MemoryStatus::Active, Some(defender))
                     } else {
@@ -262,7 +278,7 @@ impl Engine {
 
             let new = NewMemory {
                 scope: KnowledgeScope::Repo,
-                repository_id: Some(repository_id),
+                repository_id: Some(repo.id),
                 content: &item.content,
                 source: MemorySource::PrLearning,
                 source_url,
@@ -277,13 +293,7 @@ impl Engine {
             };
             memories::insert(&self.db, new).await.map_err(db_error)?;
         }
-
-        let outcome = if valid.is_empty() {
-            LearningOutcome::NothingToLearn
-        } else {
-            LearningOutcome::Learned
-        };
-        record(outcome, valid.len()).await.map_err(db_error)
+        Ok(())
     }
 
     /// The first cited human comment author who is a registered, active Adus user (the same
@@ -584,84 +594,94 @@ fn valid_memories(
 
     memories
         .into_iter()
-        .filter_map(|item| {
-            let content = redact_secrets(&item.content).trim().to_string();
-            let content_len = content.chars().count();
-            if content_len == 0 || content_len > MAX_MEMORY_CHARS {
-                return None;
-            }
-            let context = clean_optional_text(item.context)?;
-            let reason = clean_optional_text(item.reason)?;
-            let resolution = clean_optional_text(item.resolution)?;
-
-            if item.kind == MemoryKind::Exception && reason.is_none() {
-                return None;
-            }
-            if item.kind == MemoryKind::FixPattern && resolution.is_none() {
-                return None;
-            }
-
-            let updates = item
-                .updates
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|raw_id| Uuid::parse_str(raw_id).ok())
-                .filter(|id| eligible_targets.contains(id) && !claimed_updates.contains(id));
-
-            let mut seen_threads = HashSet::new();
-            let sources: Vec<CuratedSource> = item
-                .sources
-                .into_iter()
-                .filter_map(|mut src| {
-                    let thread = threads.get(src.thread)?;
-                    if !seen_threads.insert(src.thread) {
-                        return None;
-                    }
-                    let comments = thread.comments();
-                    src.comments
-                        .retain(|&i| comments.get(i).is_some_and(|c| !c.by_adus));
-                    let mut seen_comments = HashSet::new();
-                    src.comments.retain(|&i| seen_comments.insert(i));
-                    if src.comments.is_empty()
-                        && !(item.kind == MemoryKind::FixPattern && thread.is_adus_fixed())
-                    {
-                        return None;
-                    }
-                    Some(src)
-                })
-                .collect();
-            if sources.is_empty() {
-                return None;
-            }
-
-            let context = if item.kind == MemoryKind::Exception {
-                Some(normalize_exception_context(
-                    context.as_deref(),
-                    reason.as_deref(),
-                    &sources,
-                    threads,
-                ))
-            } else {
-                context
-            };
-
-            if let Some(id) = updates {
-                claimed_updates.insert(id);
-            }
-
-            Some(ValidMemory {
-                kind: item.kind,
-                content,
-                context,
-                reason,
-                resolution,
-                sources,
-                updates,
-            })
-        })
+        .filter_map(|item| valid_memory(item, threads, &eligible_targets, &mut claimed_updates))
         .take(max_learned)
         .collect()
+}
+
+/// One proposed memory cleaned and checked: a usable content, the fields its kind requires, and at
+/// least one source that supports it. `None` drops it. An update target is claimed by the first
+/// accepted memory that names it.
+fn valid_memory(
+    item: CuratedMemory,
+    threads: &[CuratorThread<'_>],
+    eligible_targets: &HashSet<Uuid>,
+    claimed_updates: &mut HashSet<Uuid>,
+) -> Option<ValidMemory> {
+    let content = redact_secrets(&item.content).trim().to_string();
+    let content_len = content.chars().count();
+    if content_len == 0 || content_len > MAX_MEMORY_CHARS {
+        return None;
+    }
+    let context = clean_optional_text(item.context)?;
+    let reason = clean_optional_text(item.reason)?;
+    let resolution = clean_optional_text(item.resolution)?;
+
+    if item.kind == MemoryKind::Exception && reason.is_none() {
+        return None;
+    }
+    if item.kind == MemoryKind::FixPattern && resolution.is_none() {
+        return None;
+    }
+
+    let updates = item
+        .updates
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|raw_id| Uuid::parse_str(raw_id).ok())
+        .filter(|id| eligible_targets.contains(id) && !claimed_updates.contains(id));
+
+    let mut seen_threads = HashSet::new();
+    let sources: Vec<CuratedSource> = item
+        .sources
+        .into_iter()
+        .filter_map(|mut src| {
+            let thread = threads.get(src.thread)?;
+            if !seen_threads.insert(src.thread) {
+                return None;
+            }
+            let comments = thread.comments();
+            src.comments
+                .retain(|&i| comments.get(i).is_some_and(|c| !c.by_adus));
+            let mut seen_comments = HashSet::new();
+            src.comments.retain(|&i| seen_comments.insert(i));
+            if src.comments.is_empty()
+                && !(item.kind == MemoryKind::FixPattern && thread.is_adus_fixed())
+            {
+                return None;
+            }
+            Some(src)
+        })
+        .collect();
+    if sources.is_empty() {
+        return None;
+    }
+
+    let context = if item.kind == MemoryKind::Exception {
+        Some(normalize_exception_context(
+            context.as_deref(),
+            reason.as_deref(),
+            &sources,
+            threads,
+        ))
+    } else {
+        context
+    };
+
+    if let Some(id) = updates {
+        claimed_updates.insert(id);
+    }
+
+    Some(ValidMemory {
+        kind: item.kind,
+        content,
+        context,
+        reason,
+        resolution,
+        sources,
+        updates,
+    })
 }
 
 fn is_adus_fixed_only(item: &ValidMemory, threads: &[CuratorThread<'_>]) -> bool {

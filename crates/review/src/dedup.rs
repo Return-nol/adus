@@ -1,4 +1,4 @@
-//! Last pass of the review: one call over every verified finding of the PR merges findings that
+//! First pass after verification: one call over every verified finding of the PR merges findings that
 //! describe the same root cause (often reported by two specialists) and drops findings the PR's
 //! existing discussion already raised. Any failure keeps the findings as they are.
 
@@ -8,11 +8,12 @@ use adus_git::PrThread;
 use adus_llm::ReasoningEffort;
 use serde::Deserialize;
 
-use crate::agent::LlmContext;
 use crate::discussion::format_threads;
+use crate::finding::CandidateFinding;
+use crate::llm::LlmContext;
 use crate::parse::first_json_object;
-use crate::prompt::wrap;
-use crate::verifier::{CandidateFinding, SerializedCandidate};
+use crate::text::wrap;
+use crate::verifier::SerializedCandidate;
 
 /// Output cap of the answer (a short list of indices).
 const DEDUP_MAX_TOKENS: u32 = 1_024;
@@ -183,8 +184,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::finder::FinderPass;
-    use crate::parse::Suggestion;
+    use crate::finding::{FinderPass, Suggestion};
     use crate::redact::REDACTED;
     use crate::specialists::SpecialistKind;
     use crate::test_support::{ScriptedChat, text_turn, user_text};

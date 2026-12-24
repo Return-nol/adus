@@ -8,9 +8,8 @@
 
 use adus_llm::{CACHE_BREAK, ChatResponse, ToolResult};
 
-use crate::agent::TRUNCATED_MARKER;
-use crate::prompt::truncate_with_marker;
 use crate::redact::redact_secrets;
+use crate::text::{TRUNCATED_MARKER, truncate_with_marker};
 
 /// Most characters of one tool result shown in the trace.
 const RESULT_CHARS: usize = 2_000;
